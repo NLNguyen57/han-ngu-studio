@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hán Ngữ Studio — Học Tiếng Trung HSK 1-5</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen hidden"></div>
+
+  <div class="app-shell hidden" id="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-seal">汉</div>
+        <div>
+          <div class="brand-title">Hán Ngữ Studio</div>
+          <div class="brand-sub">HSK 1–5 · SRS · AI Đọc</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu" id="nav-menu">
+        <button class="nav-item active" data-route="dashboard">
+          <span class="nav-icon">📊</span><span>Tổng quan</span>
+        </button>
+        <button class="nav-item" data-route="srs">
+          <span class="nav-icon">🎴</span><span>Ôn tập SRS</span>
+          <span class="nav-badge" id="nav-srs-due">0</span>
+        </button>
+        <button class="nav-item" data-route="vocab">
+          <span class="nav-icon">📚</span><span>Kho từ &amp; Đẩy bài</span>
+        </button>
+        <button class="nav-item" data-route="grammar">
+          <span class="nav-icon">🧩</span><span>Ngữ pháp &amp; Bài tập</span>
+        </button>
+        <button class="nav-item" data-route="dictation">
+          <span class="nav-icon">🎧</span><span>Dictation HSK 1–5</span>
+        </button>
+        <button class="nav-item" data-route="reading">
+          <span class="nav-icon">📖</span><span>Tạo bài đọc</span>
+        </button>
+        <button class="nav-item" data-route="pronunciation">
+          <span class="nav-icon">🎙️</span><span>Thu âm phát âm</span>
+        </button>
+        <button class="nav-item" data-route="news">
+          <span class="nav-icon">📰</span><span>Báo Trung Quốc (3 ngày)</span>
+        </button>
+        <button class="nav-item" data-route="textbooks">
+          <span class="nav-icon">📕</span><span>Giáo trình PDF</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-card" id="user-profile-card"></div>
+        <button class="btn btn-ghost btn-sm w-full" id="btn-open-settings">⚙️ Cài đặt hệ thống</button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn-icon mobile-menu-btn" id="btn-mobile-menu" title="Menu">☰</button>
+          <div>
+            <h1 class="page-heading" id="page-heading">Tổng quan học tập</h1>
+            <div class="page-subheading" id="page-subheading">Theo dõi tiến độ tiếng Trung toàn diện mỗi ngày</div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="timer-widget" id="timer-widget">
+            <div class="timer-status-dot" id="timer-dot" title="Đang tính giờ học"></div>
+            <div class="timer-info">
+              <div class="timer-top-row">
+                <span class="timer-cat" id="timer-cat">Tổng quan</span>
+                <span class="timer-clock" id="timer-clock">00:00</span>
+                <span class="timer-pomo-badge hidden" id="timer-pomo-badge">🍅 25:00</span>
+              </div>
+              <div class="timer-goal-bar" title="Tiến độ mục tiêu học hôm nay">
+                <div class="timer-goal-fill" id="timer-goal-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <div class="timer-controls">
+              <button class="btn-mini" id="timer-toggle-btn" title="Tạm dừng / Tiếp tục">⏸</button>
+              <button class="btn-mini" id="timer-pomo-btn" title="Bật/tắt Pomodoro 25 phút">🍅</button>
+              <button class="btn-mini" id="timer-stats-btn" title="Chi tiết thời gian học">⏱️</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main class="view-root" id="view-root">
+        <div class="loading-box">Đang tải dữ liệu học tập...</div>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal-dialog" id="modal-dialog"></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

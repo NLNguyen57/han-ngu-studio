@@ -1,0 +1,9 @@
+data/
+auto_import/processed/
+*.db
+*.db-shm
+*.db-wal
+*.log
+.git/
+.DS_Store
+Thumbs.db

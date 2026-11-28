@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: han-ngu-studio
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: DISABLE_AUTO_IMPORT
+        value: "1"
+      # Mặc định lưu ở /app/data (tạm thời trên gói Free).
+      # Nếu nâng cấp lên gói có Persistent Disk gắn tại /data, đổi giá trị dưới thành /data để giữ dữ liệu vĩnh viễn khi restart:
+      - key: DATA_DIR
+        value: "/app/data"

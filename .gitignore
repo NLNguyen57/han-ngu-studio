@@ -1,0 +1,9 @@
+data/
+auto_import/processed/
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
+Thumbs.db
+node_modules/

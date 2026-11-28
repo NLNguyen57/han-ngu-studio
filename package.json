@@ -1,0 +1,11 @@
+{
+  "name": "han-ngu-studio",
+  "version": "1.0.0",
+  "description": "Hán Ngữ Studio - Ứng dụng học tiếng Trung HSK 1-5 toàn diện (SRS, Ngữ pháp, Dictation, Đọc hiểu, Thu âm, Báo Trung Quốc)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --no-warnings server.js"
+  },
+  "keywords": ["chinese", "hsk", "srs", "dictation", "vietnamese"],
+  "license": "MIT"
+}

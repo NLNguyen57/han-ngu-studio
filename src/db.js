@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { createDbAdapter } = require('./dbAdapter');
 
 const hsk12 = require('./seed/hsk1_2');
 const hsk3 = require('./seed/hsk3');
@@ -40,47 +40,41 @@ function ensureDirectories() {
   }
 }
 
-function getColumnNames(db, tableName) {
-  return db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name);
+async function getColumnNames(db, tableName) {
+  const rows = await db.all(`PRAGMA table_info(${tableName})`);
+  return rows.map((c) => c.name);
 }
 
-function initSchema(db) {
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-
-    CREATE TABLE IF NOT EXISTS users (
+async function initSchema(db) {
+  await db.execStatements([
+    `CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT NOT NULL UNIQUE,
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member',
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS sessions (
+    )`,
+    `CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL,
       created_at TEXT NOT NULL,
       expires_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS user_settings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_settings (
       user_id INTEGER NOT NULL,
       key TEXT NOT NULL,
       value TEXT NOT NULL,
       PRIMARY KEY (user_id, key)
-    );
-
-    CREATE TABLE IF NOT EXISTS user_news_state (
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_news_state (
       user_id INTEGER NOT NULL,
       article_id INTEGER NOT NULL,
       is_read INTEGER NOT NULL DEFAULT 0,
       mined_count INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (user_id, article_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS curriculum_vocab (
+    )`,
+    `CREATE TABLE IF NOT EXISTS curriculum_vocab (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       hanzi TEXT NOT NULL UNIQUE,
       pinyin TEXT NOT NULL DEFAULT '',
@@ -91,9 +85,8 @@ function initSchema(db) {
       example_zh TEXT DEFAULT '',
       example_pinyin TEXT DEFAULT '',
       example_vi TEXT DEFAULT ''
-    );
-
-    CREATE TABLE IF NOT EXISTS user_vocab (
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_vocab (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       hanzi TEXT NOT NULL,
@@ -116,9 +109,8 @@ function initSchema(db) {
       last_reviewed_at TEXT,
       created_at TEXT NOT NULL,
       UNIQUE(user_id, hanzi)
-    );
-
-    CREATE TABLE IF NOT EXISTS srs_reviews (
+    )`,
+    `CREATE TABLE IF NOT EXISTS srs_reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       vocab_id INTEGER NOT NULL,
@@ -126,9 +118,8 @@ function initSchema(db) {
       prev_interval REAL NOT NULL,
       next_interval REAL NOT NULL,
       reviewed_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS curriculum_grammar (
+    )`,
+    `CREATE TABLE IF NOT EXISTS curriculum_grammar (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT NOT NULL UNIQUE,
       pattern TEXT NOT NULL,
@@ -138,9 +129,8 @@ function initSchema(db) {
       explanation_vi TEXT NOT NULL,
       usage_note TEXT DEFAULT '',
       examples_json TEXT NOT NULL DEFAULT '[]'
-    );
-
-    CREATE TABLE IF NOT EXISTS user_grammar (
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_grammar (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       code TEXT,
@@ -156,9 +146,8 @@ function initSchema(db) {
       practice_count INTEGER NOT NULL DEFAULT 0,
       last_practiced_at TEXT,
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS grammar_attempts (
+    )`,
+    `CREATE TABLE IF NOT EXISTS grammar_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       total_questions INTEGER NOT NULL,
@@ -166,9 +155,8 @@ function initSchema(db) {
       hsk_filter TEXT DEFAULT 'all',
       details_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS dictation_sentences (
+    )`,
+    `CREATE TABLE IF NOT EXISTS dictation_sentences (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       hsk_level INTEGER NOT NULL,
       lesson INTEGER NOT NULL DEFAULT 1,
@@ -176,9 +164,8 @@ function initSchema(db) {
       hanzi TEXT NOT NULL,
       pinyin TEXT NOT NULL DEFAULT '',
       meaning_vi TEXT NOT NULL DEFAULT ''
-    );
-
-    CREATE TABLE IF NOT EXISTS dictation_attempts (
+    )`,
+    `CREATE TABLE IF NOT EXISTS dictation_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       sentence_id INTEGER NOT NULL,
@@ -187,9 +174,8 @@ function initSchema(db) {
       target_hanzi TEXT NOT NULL,
       accuracy REAL NOT NULL,
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS readings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS readings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       title TEXT NOT NULL,
@@ -204,9 +190,8 @@ function initSchema(db) {
       questions_json TEXT NOT NULL DEFAULT '[]',
       completed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS study_sessions (
+    )`,
+    `CREATE TABLE IF NOT EXISTS study_sessions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       category TEXT NOT NULL DEFAULT 'general',
@@ -214,9 +199,8 @@ function initSchema(db) {
       started_at TEXT NOT NULL,
       ended_at TEXT NOT NULL,
       date_key TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS recordings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS recordings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       hanzi TEXT NOT NULL,
@@ -229,10 +213,10 @@ function initSchema(db) {
       transcript TEXT DEFAULT '',
       rating INTEGER NOT NULL DEFAULT 0,
       notes TEXT DEFAULT '',
+      audio_data TEXT DEFAULT '',
       created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS news_articles (
+    )`,
+    `CREATE TABLE IF NOT EXISTS news_articles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       title TEXT NOT NULL,
       source_name TEXT NOT NULL DEFAULT '',
@@ -245,9 +229,8 @@ function initSchema(db) {
       key_vocab_json TEXT NOT NULL DEFAULT '[]',
       is_read INTEGER NOT NULL DEFAULT 0,
       mined_count INTEGER NOT NULL DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS import_logs (
+    )`,
+    `CREATE TABLE IF NOT EXISTS import_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
       filename TEXT NOT NULL,
@@ -255,23 +238,20 @@ function initSchema(db) {
       added_count INTEGER NOT NULL DEFAULT 0,
       skipped_count INTEGER NOT NULL DEFAULT 0,
       imported_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS settings (
+    )`,
+    `CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
-    );
-  `);
+    )`,
+  ]);
 }
 
-function migrateSchema(db) {
-  // Kiểm tra nâng cấp user_vocab từ bản v1 (hanzi UNIQUE toàn cục -> UNIQUE(user_id, hanzi))
-  const vocabCols = getColumnNames(db, 'user_vocab');
+async function migrateSchema(db) {
+  const vocabCols = await getColumnNames(db, 'user_vocab');
   if (!vocabCols.includes('user_id')) {
-    db.exec('BEGIN');
-    try {
-      db.exec(`
-        CREATE TABLE user_vocab_v2 (
+    await db.batch([
+      {
+        sql: `CREATE TABLE user_vocab_v2 (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           user_id INTEGER NOT NULL DEFAULT 1,
           hanzi TEXT NOT NULL,
@@ -294,9 +274,10 @@ function migrateSchema(db) {
           last_reviewed_at TEXT,
           created_at TEXT NOT NULL,
           UNIQUE(user_id, hanzi)
-        );
-
-        INSERT INTO user_vocab_v2 (
+        )`,
+      },
+      {
+        sql: `INSERT INTO user_vocab_v2 (
           id, user_id, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson,
           example_zh, example_pinyin, example_vi, source, notes, status,
           ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at
@@ -305,19 +286,13 @@ function migrateSchema(db) {
           id, 1, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson,
           example_zh, example_pinyin, example_vi, source, notes, status,
           ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at
-        FROM user_vocab;
-
-        DROP TABLE user_vocab;
-        ALTER TABLE user_vocab_v2 RENAME TO user_vocab;
-      `);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+        FROM user_vocab`,
+      },
+      { sql: 'DROP TABLE user_vocab' },
+      { sql: 'ALTER TABLE user_vocab_v2 RENAME TO user_vocab' },
+    ], { transactional: true });
   }
 
-  // Các bảng còn lại chỉ cần thêm cột user_id nếu nâng cấp từ v1
   const tablesToAlter = [
     'srs_reviews',
     'user_grammar',
@@ -329,64 +304,45 @@ function migrateSchema(db) {
     'import_logs',
   ];
   for (const tbl of tablesToAlter) {
-    const cols = getColumnNames(db, tbl);
+    const cols = await getColumnNames(db, tbl);
     if (!cols.includes('user_id')) {
-      db.exec(`ALTER TABLE ${tbl} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1`);
+      await db.run(`ALTER TABLE ${tbl} ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1`);
     }
   }
 
-  // Tạo index theo user_id để truy vấn nhanh khi nhiều tài khoản
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_user_vocab_uid ON user_vocab(user_id);
-    CREATE INDEX IF NOT EXISTS idx_user_vocab_due ON user_vocab(user_id, due_at);
-    CREATE INDEX IF NOT EXISTS idx_user_grammar_uid ON user_grammar(user_id);
-    CREATE INDEX IF NOT EXISTS idx_study_sessions_uid_date ON study_sessions(user_id, date_key);
-    CREATE INDEX IF NOT EXISTS idx_recordings_uid ON recordings(user_id);
-    CREATE INDEX IF NOT EXISTS idx_dictation_attempts_uid ON dictation_attempts(user_id);
-    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-  `);
-}
-
-function seedIfNeeded(db) {
-  const upsertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
-  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-    upsertSetting.run(k, v);
+  const recCols = await getColumnNames(db, 'recordings');
+  if (!recCols.includes('audio_data')) {
+    await db.run("ALTER TABLE recordings ADD COLUMN audio_data TEXT DEFAULT ''");
   }
 
-  const vocabCount = db.prepare('SELECT COUNT(*) AS c FROM curriculum_vocab').get().c;
-  if (vocabCount === 0) {
-    const allVocab = [...hsk12.vocab, ...hsk3.vocab, ...hsk45.vocab];
-    const insertVocab = db.prepare(`
-      INSERT OR IGNORE INTO curriculum_vocab
-      (hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+  await db.execStatements([
+    'CREATE INDEX IF NOT EXISTS idx_user_vocab_uid ON user_vocab(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_user_vocab_due ON user_vocab(user_id, due_at)',
+    'CREATE INDEX IF NOT EXISTS idx_user_grammar_uid ON user_grammar(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_study_sessions_uid_date ON study_sessions(user_id, date_key)',
+    'CREATE INDEX IF NOT EXISTS idx_recordings_uid ON recordings(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_dictation_attempts_uid ON dictation_attempts(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)',
+  ]);
+}
 
-    const allGrammar = [...hsk12.grammar, ...hsk3.grammar, ...hsk45.grammar];
-    const insertGrammar = db.prepare(`
-      INSERT OR IGNORE INTO curriculum_grammar
-      (code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+async function seedIfNeeded(db) {
+  const settingStmts = Object.entries(DEFAULT_SETTINGS).map(([k, v]) => ({
+    sql: 'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+    params: [k, v],
+  }));
+  await db.batch(settingStmts, { transactional: false });
 
-    const allDictation = [...hsk12.dictation, ...hsk3.dictation, ...hsk45.dictation];
-    const insertDictation = db.prepare(`
-      INSERT INTO dictation_sentences
-      (hsk_level, lesson, topic, hanzi, pinyin, meaning_vi)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
+  const vocabRow = await db.get('SELECT COUNT(*) AS c FROM curriculum_vocab');
+  if (Number(vocabRow?.c || 0) === 0) {
+    const stmts = [];
 
-    const newsList = buildSeedNews();
-    const insertNews = db.prepare(`
-      INSERT OR IGNORE INTO news_articles
-      (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
-    `);
-
-    db.exec('BEGIN');
-    try {
-      for (const v of allVocab) {
-        insertVocab.run(
+    for (const v of [...hsk12.vocab, ...hsk3.vocab, ...hsk45.vocab]) {
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO curriculum_vocab
+          (hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
           v.hanzi,
           v.pinyin ?? '',
           v.meaning_vi ?? '',
@@ -395,12 +351,17 @@ function seedIfNeeded(db) {
           v.lesson ?? 1,
           v.example_zh ?? '',
           v.example_pinyin ?? '',
-          v.example_vi ?? ''
-        );
-      }
+          v.example_vi ?? '',
+        ],
+      });
+    }
 
-      for (const g of allGrammar) {
-        insertGrammar.run(
+    for (const g of [...hsk12.grammar, ...hsk3.grammar, ...hsk45.grammar]) {
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO curriculum_grammar
+          (code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
           g.code,
           g.pattern,
           g.title,
@@ -408,23 +369,33 @@ function seedIfNeeded(db) {
           g.lesson ?? 1,
           g.explanation_vi ?? '',
           g.usage_note ?? '',
-          JSON.stringify(g.examples || [])
-        );
-      }
+          JSON.stringify(g.examples || []),
+        ],
+      });
+    }
 
-      for (const d of allDictation) {
-        insertDictation.run(
+    for (const d of [...hsk12.dictation, ...hsk3.dictation, ...hsk45.dictation]) {
+      stmts.push({
+        sql: `INSERT INTO dictation_sentences
+          (hsk_level, lesson, topic, hanzi, pinyin, meaning_vi)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+        params: [
           d.hsk_level ?? 1,
           d.lesson ?? 1,
           d.topic ?? '',
           d.hanzi,
           d.pinyin ?? '',
-          d.meaning_vi ?? ''
-        );
-      }
+          d.meaning_vi ?? '',
+        ],
+      });
+    }
 
-      for (const n of newsList) {
-        insertNews.run(
+    for (const n of buildSeedNews()) {
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO news_articles
+          (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+        params: [
           n.title,
           n.source_name,
           n.source_url,
@@ -433,64 +404,68 @@ function seedIfNeeded(db) {
           n.content_zh,
           n.summary_vi ?? '',
           n.hsk_level_est ?? 4,
-          JSON.stringify(n.key_vocab || [])
-        );
-      }
-
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+          JSON.stringify(n.key_vocab || []),
+        ],
+      });
     }
+
+    await db.batch(stmts, { transactional: false });
   }
 }
 
-function seedStarterForUser(db, userId) {
+async function seedStarterForUser(db, userId) {
   const uid = Number(userId);
   const nowIso = new Date().toISOString();
+  const stmts = [];
 
-  const existingVocab = db.prepare('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ?').get(uid).c;
-  if (existingVocab === 0) {
-    const starterVocab = db.prepare('SELECT * FROM curriculum_vocab WHERE hsk_level = 1 AND lesson <= 3 LIMIT 15').all();
-    const insertUserVocab = db.prepare(`
-      INSERT OR IGNORE INTO user_vocab
-      (user_id, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi, source, notes, status, ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'curriculum_starter', '', 'new', 2.5, 0, 0, 0, ?, NULL, ?)
-    `);
+  const existingVocab = await db.get('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ?', [uid]);
+  if (Number(existingVocab?.c || 0) === 0) {
+    const starterVocab = await db.all('SELECT * FROM curriculum_vocab WHERE hsk_level = 1 AND lesson <= 3 LIMIT 15');
     for (const sv of starterVocab) {
-      insertUserVocab.run(
-        uid,
-        sv.hanzi, sv.pinyin, sv.meaning_vi, sv.pos, sv.hsk_level, sv.lesson,
-        sv.example_zh, sv.example_pinyin, sv.example_vi, nowIso, nowIso
-      );
+      stmts.push({
+        sql: `INSERT OR IGNORE INTO user_vocab
+          (user_id, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi, source, notes, status, ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'curriculum_starter', '', 'new', 2.5, 0, 0, 0, ?, NULL, ?)`,
+        params: [
+          uid,
+          sv.hanzi, sv.pinyin, sv.meaning_vi, sv.pos, sv.hsk_level, sv.lesson,
+          sv.example_zh, sv.example_pinyin, sv.example_vi, nowIso, nowIso,
+        ],
+      });
     }
   }
 
-  const existingGrammar = db.prepare('SELECT COUNT(*) AS c FROM user_grammar WHERE user_id = ?').get(uid).c;
-  if (existingGrammar === 0) {
-    const starterGrammar = db.prepare('SELECT * FROM curriculum_grammar WHERE hsk_level = 1 LIMIT 4').all();
-    const insertUserGrammar = db.prepare(`
-      INSERT INTO user_grammar
-      (user_id, code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json, source, mastery_score, practice_count, last_practiced_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'curriculum_starter', 0, 0, NULL, ?)
-    `);
+  const existingGrammar = await db.get('SELECT COUNT(*) AS c FROM user_grammar WHERE user_id = ?', [uid]);
+  if (Number(existingGrammar?.c || 0) === 0) {
+    const starterGrammar = await db.all('SELECT * FROM curriculum_grammar WHERE hsk_level = 1 LIMIT 4');
     for (const sg of starterGrammar) {
-      insertUserGrammar.run(
-        uid,
-        sg.code, sg.pattern, sg.title, sg.hsk_level, sg.lesson,
-        sg.explanation_vi, sg.usage_note, sg.examples_json, nowIso
-      );
+      stmts.push({
+        sql: `INSERT INTO user_grammar
+          (user_id, code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json, source, mastery_score, practice_count, last_practiced_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'curriculum_starter', 0, 0, NULL, ?)`,
+        params: [
+          uid,
+          sg.code, sg.pattern, sg.title, sg.hsk_level, sg.lesson,
+          sg.explanation_vi, sg.usage_note, sg.examples_json, nowIso,
+        ],
+      });
     }
   }
 
-  const upsertUserSetting = db.prepare('INSERT OR IGNORE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)');
   for (const [k, v] of Object.entries(DEFAULT_USER_SETTINGS)) {
-    upsertUserSetting.run(uid, k, v);
+    stmts.push({
+      sql: 'INSERT OR IGNORE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)',
+      params: [uid, k, v],
+    });
+  }
+
+  if (stmts.length > 0) {
+    await db.batch(stmts, { transactional: true });
   }
 }
 
-function getAllSettings(db) {
-  const rows = db.prepare('SELECT key, value FROM settings').all();
+async function getAllSettings(db) {
+  const rows = await db.all('SELECT key, value FROM settings');
   const obj = { ...DEFAULT_SETTINGS };
   for (const r of rows) {
     obj[r.key] = r.value;
@@ -498,16 +473,16 @@ function getAllSettings(db) {
   return obj;
 }
 
-function setSetting(db, key, value) {
-  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
-    key,
-    value == null ? '' : String(value)
+async function setSetting(db, key, value) {
+  await db.run(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+    [key, value == null ? '' : String(value)]
   );
 }
 
-function getUserSettings(db, userId) {
-  const globalSettings = getAllSettings(db);
-  const rows = db.prepare('SELECT key, value FROM user_settings WHERE user_id = ?').all(Number(userId));
+async function getUserSettings(db, userId) {
+  const globalSettings = await getAllSettings(db);
+  const rows = await db.all('SELECT key, value FROM user_settings WHERE user_id = ?', [Number(userId)]);
   const merged = {
     ...DEFAULT_USER_SETTINGS,
     news_interval_days: globalSettings.news_interval_days,
@@ -519,25 +494,38 @@ function getUserSettings(db, userId) {
   return merged;
 }
 
-function setUserSetting(db, userId, key, value) {
-  db.prepare(`
-    INSERT INTO user_settings (user_id, key, value)
-    VALUES (?, ?, ?)
-    ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value
-  `).run(Number(userId), key, value == null ? '' : String(value));
+async function setUserSetting(db, userId, key, value) {
+  await db.run(
+    `INSERT INTO user_settings (user_id, key, value)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`,
+    [Number(userId), key, value == null ? '' : String(value)]
+  );
 }
 
-let cachedDb = null;
+let initPromise = null;
 
-function getDb() {
-  if (cachedDb) return cachedDb;
-  ensureDirectories();
-  const db = new DatabaseSync(DB_PATH);
-  initSchema(db);
-  migrateSchema(db);
-  seedIfNeeded(db);
-  cachedDb = db;
-  return cachedDb;
+async function getDb() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    const tursoUrl = process.env.TURSO_DATABASE_URL || '';
+    const tursoToken = process.env.TURSO_AUTH_TOKEN || '';
+    if (!tursoUrl || !tursoToken) {
+      ensureDirectories();
+    }
+    const db = createDbAdapter({ dbPath: DB_PATH, tursoUrl, tursoToken });
+    await initSchema(db);
+    await migrateSchema(db);
+    await seedIfNeeded(db);
+    return db;
+  })();
+
+  try {
+    return await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
 }
 
 module.exports = {

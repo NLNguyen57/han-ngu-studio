@@ -6,8 +6,8 @@ const VALID_EXTS = new Set(['.txt', '.csv', '.tsv', '.json']);
 let watcherHandle = null;
 let scanTimer = null;
 
-function buildCurriculumDict(db) {
-  const rows = db.prepare('SELECT * FROM curriculum_vocab').all();
+async function buildCurriculumDict(db) {
+  const rows = await db.all('SELECT * FROM curriculum_vocab');
   const map = new Map();
   let maxLen = 1;
   for (const r of rows) {
@@ -50,42 +50,48 @@ function extractChineseWords(text, dict) {
   return found;
 }
 
-function upsertUserVocabItems(db, userId, items, source = 'auto_push') {
+async function upsertUserVocabItems(db, userId, items, source = 'auto_push') {
   const uid = Number(userId);
   const nowIso = new Date().toISOString();
-  const dictStmt = db.prepare('SELECT * FROM curriculum_vocab WHERE hanzi = ?');
-  const existsStmt = db.prepare('SELECT id FROM user_vocab WHERE user_id = ? AND hanzi = ?');
-  const insertStmt = db.prepare(`
-    INSERT INTO user_vocab
-    (user_id, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi, source, notes, status, ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 2.5, 0, 0, 0, ?, NULL, ?)
-  `);
+
+  const [existingRows, currRows] = await Promise.all([
+    db.all('SELECT hanzi FROM user_vocab WHERE user_id = ?', [uid]),
+    db.all('SELECT * FROM curriculum_vocab'),
+  ]);
+
+  const existingSet = new Set(existingRows.map((r) => r.hanzi));
+  const dictMap = new Map(currRows.map((r) => [r.hanzi, r]));
 
   let added = 0;
   let skipped = 0;
   const addedWords = [];
+  const stmts = [];
 
-  db.exec('BEGIN');
-  try {
-    for (const raw of items) {
-      const hanzi = String(raw.hanzi || '').trim();
-      if (!hanzi) continue;
-      if (existsStmt.get(uid, hanzi)) {
-        skipped += 1;
-        continue;
-      }
-      const dictRow = dictStmt.get(hanzi);
-      const pinyin = String(raw.pinyin || dictRow?.pinyin || '').trim();
-      const meaning_vi = String(raw.meaning_vi || dictRow?.meaning_vi || 'Chưa có nghĩa (nhấn Sửa để bổ sung)').trim();
-      const pos = String(raw.pos || dictRow?.pos || '').trim();
-      const hsk_level = Number(raw.hsk_level || dictRow?.hsk_level || 1);
-      const lesson = Number(raw.lesson || dictRow?.lesson || 1);
-      const example_zh = String(raw.example_zh || dictRow?.example_zh || '').trim();
-      const example_pinyin = String(raw.example_pinyin || dictRow?.example_pinyin || '').trim();
-      const example_vi = String(raw.example_vi || dictRow?.example_vi || '').trim();
-      const notes = String(raw.notes || '').trim();
+  for (const raw of items) {
+    const hanzi = String(raw.hanzi || '').trim();
+    if (!hanzi) continue;
+    if (existingSet.has(hanzi)) {
+      skipped += 1;
+      continue;
+    }
+    existingSet.add(hanzi);
 
-      insertStmt.run(
+    const dictRow = dictMap.get(hanzi);
+    const pinyin = String(raw.pinyin || dictRow?.pinyin || '').trim();
+    const meaning_vi = String(raw.meaning_vi || dictRow?.meaning_vi || 'Chưa có nghĩa (nhấn Sửa để bổ sung)').trim();
+    const pos = String(raw.pos || dictRow?.pos || '').trim();
+    const hsk_level = Number(raw.hsk_level || dictRow?.hsk_level || 1);
+    const lesson = Number(raw.lesson || dictRow?.lesson || 1);
+    const example_zh = String(raw.example_zh || dictRow?.example_zh || '').trim();
+    const example_pinyin = String(raw.example_pinyin || dictRow?.example_pinyin || '').trim();
+    const example_vi = String(raw.example_vi || dictRow?.example_vi || '').trim();
+    const notes = String(raw.notes || '').trim();
+
+    stmts.push({
+      sql: `INSERT INTO user_vocab
+        (user_id, hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi, source, notes, status, ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 2.5, 0, 0, 0, ?, NULL, ?)`,
+      params: [
         uid,
         hanzi,
         pinyin,
@@ -99,45 +105,47 @@ function upsertUserVocabItems(db, userId, items, source = 'auto_push') {
         raw.source || source,
         notes,
         nowIso,
-        nowIso
-      );
-      added += 1;
-      addedWords.push({ hanzi, pinyin, meaning_vi, hsk_level });
-    }
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+        nowIso,
+      ],
+    });
+    added += 1;
+    addedWords.push({ hanzi, pinyin, meaning_vi, hsk_level });
+  }
+
+  if (stmts.length > 0) {
+    await db.batch(stmts, { transactional: true });
   }
 
   return { added, skipped, addedWords };
 }
 
-function upsertUserGrammarItems(db, userId, items, source = 'auto_import') {
+async function upsertUserGrammarItems(db, userId, items, source = 'auto_import') {
   const uid = Number(userId);
   const nowIso = new Date().toISOString();
-  const existsStmt = db.prepare('SELECT id FROM user_grammar WHERE user_id = ? AND pattern = ? AND title = ?');
-  const insertStmt = db.prepare(`
-    INSERT INTO user_grammar
-    (user_id, code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json, source, mastery_score, practice_count, last_practiced_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?)
-  `);
+  const existingRows = await db.all('SELECT pattern, title FROM user_grammar WHERE user_id = ?', [uid]);
+  const existingSet = new Set(existingRows.map((r) => `${r.pattern}|||${r.title}`));
 
   let added = 0;
   let skipped = 0;
+  const stmts = [];
 
-  db.exec('BEGIN');
-  try {
-    for (const raw of items) {
-      const pattern = String(raw.pattern || '').trim();
-      const title = String(raw.title || pattern).trim();
-      if (!pattern) continue;
-      if (existsStmt.get(uid, pattern, title)) {
-        skipped += 1;
-        continue;
-      }
-      const examples = Array.isArray(raw.examples) ? raw.examples : [];
-      insertStmt.run(
+  for (const raw of items) {
+    const pattern = String(raw.pattern || '').trim();
+    const title = String(raw.title || pattern).trim();
+    if (!pattern) continue;
+    const key = `${pattern}|||${title}`;
+    if (existingSet.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    existingSet.add(key);
+
+    const examples = Array.isArray(raw.examples) ? raw.examples : [];
+    stmts.push({
+      sql: `INSERT INTO user_grammar
+        (user_id, code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json, source, mastery_score, practice_count, last_practiced_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?)`,
+      params: [
         uid,
         raw.code || null,
         pattern,
@@ -148,33 +156,31 @@ function upsertUserGrammarItems(db, userId, items, source = 'auto_import') {
         String(raw.usage_note || '').trim(),
         JSON.stringify(examples),
         raw.source || source,
-        nowIso
-      );
-      added += 1;
-    }
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+        nowIso,
+      ],
+    });
+    added += 1;
+  }
+
+  if (stmts.length > 0) {
+    await db.batch(stmts, { transactional: true });
   }
 
   return { added, skipped };
 }
 
-function smartParseAndPushVocab(db, userId, rawText, source = 'smart_push') {
+async function smartParseAndPushVocab(db, userId, rawText, source = 'smart_push') {
   const text = String(rawText || '').trim();
   if (!text) return { added: 0, skipped: 0, addedWords: [] };
 
-  const dict = buildCurriculumDict(db);
+  const dict = await buildCurriculumDict(db);
 
   if (text.startsWith('[') || text.startsWith('{')) {
     try {
       const parsed = JSON.parse(text);
       const arr = Array.isArray(parsed) ? parsed : (parsed.items || [parsed]);
-      return upsertUserVocabItems(db, userId, arr, source);
-    } catch (_) {
-      // fallback sang text line parser
-    }
+      return await upsertUserVocabItems(db, userId, arr, source);
+    } catch (_) {}
   }
 
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -223,10 +229,10 @@ function smartParseAndPushVocab(db, userId, rawText, source = 'smart_push') {
     }
   }
 
-  return upsertUserVocabItems(db, userId, parsedItems, source);
+  return await upsertUserVocabItems(db, userId, parsedItems, source);
 }
 
-function processSingleFile(db, userId, filePath) {
+async function processSingleFile(db, userId, filePath) {
   const uid = Number(userId || 1);
   const filename = path.basename(filePath);
   const ext = path.extname(filename).toLowerCase();
@@ -241,10 +247,10 @@ function processSingleFile(db, userId, filePath) {
     if (filename.toLowerCase().startsWith('grammar') || parsed?.type === 'grammar') {
       itemType = 'grammar';
       const arr = Array.isArray(parsed) ? parsed : (parsed.items || [parsed]);
-      result = upsertUserGrammarItems(db, uid, arr, `file:${filename}`);
+      result = await upsertUserGrammarItems(db, uid, arr, `file:${filename}`);
     } else {
       const arr = Array.isArray(parsed) ? parsed : (parsed.items || [parsed]);
-      result = upsertUserVocabItems(db, uid, arr, `file:${filename}`);
+      result = await upsertUserVocabItems(db, uid, arr, `file:${filename}`);
     }
   } else if (filename.toLowerCase().startsWith('grammar')) {
     itemType = 'grammar';
@@ -258,16 +264,17 @@ function processSingleFile(db, userId, filePath) {
         examples: exZh ? [{ zh: exZh, pinyin: '', vi: title || '', blank_target: '', tokens: [] }] : [],
       };
     }).filter((g) => g.pattern);
-    result = upsertUserGrammarItems(db, uid, grammarItems, `file:${filename}`);
+    result = await upsertUserGrammarItems(db, uid, grammarItems, `file:${filename}`);
   } else {
-    result = smartParseAndPushVocab(db, uid, content, `file:${filename}`);
+    result = await smartParseAndPushVocab(db, uid, content, `file:${filename}`);
   }
 
   const nowIso = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO import_logs (user_id, filename, item_type, added_count, skipped_count, imported_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(uid, filename, itemType, result.added, result.skipped, nowIso);
+  await db.run(
+    `INSERT INTO import_logs (user_id, filename, item_type, added_count, skipped_count, imported_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [uid, filename, itemType, result.added, result.skipped, nowIso]
+  );
 
   fs.mkdirSync(AUTO_IMPORT_PROCESSED_DIR, { recursive: true });
   let dest = path.join(AUTO_IMPORT_PROCESSED_DIR, filename);
@@ -280,7 +287,7 @@ function processSingleFile(db, userId, filePath) {
   return { filename, item_type: itemType, ...result };
 }
 
-function scanAutoImportFolder(db, userId = 1) {
+async function scanAutoImportFolder(db, userId = 1) {
   const uid = Number(userId || 1);
   fs.mkdirSync(AUTO_IMPORT_DIR, { recursive: true });
   const entries = fs.readdirSync(AUTO_IMPORT_DIR, { withFileTypes: true });
@@ -290,13 +297,14 @@ function scanAutoImportFolder(db, userId = 1) {
     if (!entry.isFile()) continue;
     const fullPath = path.join(AUTO_IMPORT_DIR, entry.name);
     try {
-      const res = processSingleFile(db, uid, fullPath);
+      const res = await processSingleFile(db, uid, fullPath);
       if (res) processed.push(res);
     } catch (err) {
-      db.prepare(`
-        INSERT INTO import_logs (user_id, filename, item_type, added_count, skipped_count, imported_at)
-        VALUES (?, ?, 'error', 0, 0, ?)
-      `).run(uid, `${entry.name} (${err.message})`, new Date().toISOString());
+      await db.run(
+        `INSERT INTO import_logs (user_id, filename, item_type, added_count, skipped_count, imported_at)
+         VALUES (?, ?, 'error', 0, 0, ?)`,
+        [uid, `${entry.name} (${err.message})`, new Date().toISOString()]
+      );
     }
   }
   return processed;
@@ -304,23 +312,17 @@ function scanAutoImportFolder(db, userId = 1) {
 
 function startWatcher(db) {
   fs.mkdirSync(AUTO_IMPORT_DIR, { recursive: true });
-  try {
-    scanAutoImportFolder(db, 1);
-  } catch (_) {}
+  scanAutoImportFolder(db, 1).catch(() => {});
 
   if (watcherHandle) return;
   try {
     watcherHandle = fs.watch(AUTO_IMPORT_DIR, () => {
       if (scanTimer) clearTimeout(scanTimer);
       scanTimer = setTimeout(() => {
-        try {
-          scanAutoImportFolder(db, 1);
-        } catch (_) {}
+        scanAutoImportFolder(db, 1).catch(() => {});
       }, 600);
     });
-  } catch (_) {
-    // Fallback nếu OS không hỗ trợ fs.watch
-  }
+  } catch (_) {}
 }
 
 module.exports = {

@@ -45,7 +45,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3456);
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const TEXTBOOKS_DIR = process.env.TEXTBOOKS_DIR || 'C:\\Tiếngtrung';
-const MAX_BODY_BYTES = 15 * 1024 * 1024; // 15 MB (hỗ trợ upload file ghi âm)
+const MAX_BODY_BYTES = 15 * 1024 * 1024;
+const MAX_CLOUD_AUDIO_BYTES = 6 * 1024 * 1024;
 
 const TEXTBOOKS = [
   {
@@ -176,6 +177,39 @@ function streamRangeFile(req, res, filePath, contentType, extraHeaders = {}) {
   }
 }
 
+function sendRangeBuffer(req, res, buf, contentType) {
+  const totalSize = buf.length;
+  const rangeHeader = req.headers.range;
+
+  if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+    const parts = rangeHeader.replace(/bytes=/, '').split('-');
+    const start = parseInt(parts[0], 10);
+    const end = parts[1] ? Math.min(parseInt(parts[1], 10), totalSize - 1) : totalSize - 1;
+
+    if (Number.isNaN(start) || start < 0 || start >= totalSize || end < start) {
+      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+
+    const chunk = buf.subarray(start, end + 1);
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': chunk.length,
+      'Content-Type': contentType,
+    });
+    res.end(chunk);
+  } else {
+    res.writeHead(200, {
+      'Content-Length': totalSize,
+      'Accept-Ranges': 'bytes',
+      'Content-Type': contentType,
+    });
+    res.end(buf);
+  }
+}
+
 function getLocalDateKey(dateObj = new Date()) {
   const y = dateObj.getFullYear();
   const m = String(dateObj.getMonth() + 1).padStart(2, '0');
@@ -183,22 +217,39 @@ function getLocalDateKey(dateObj = new Date()) {
   return `${y}-${m}-${d}`;
 }
 
-function getStudyTimeStats(db, userId) {
+async function getStudyTimeStats(db, userId) {
   const uid = Number(userId);
-  const settings = getUserSettings(db, uid);
-  const dailyGoalMin = Math.max(5, Number(settings.daily_goal_minutes || 30));
   const todayKey = getLocalDateKey();
 
-  const todayRow = db.prepare('SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM study_sessions WHERE user_id = ? AND date_key = ?').get(uid, todayKey);
-  const totalAllRow = db.prepare('SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM study_sessions WHERE user_id = ?').get(uid);
+  const [settings, todayRow, totalAllRow, byDateRows, byCategory, recentSessions] = await Promise.all([
+    getUserSettings(db, uid),
+    db.get('SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM study_sessions WHERE user_id = ? AND date_key = ?', [uid, todayKey]),
+    db.get('SELECT COALESCE(SUM(duration_seconds), 0) AS total FROM study_sessions WHERE user_id = ?', [uid]),
+    db.all(
+      `SELECT date_key, SUM(duration_seconds) AS seconds
+       FROM study_sessions
+       WHERE user_id = ?
+       GROUP BY date_key
+       ORDER BY date_key DESC`,
+      [uid]
+    ),
+    db.all(
+      `SELECT category, SUM(duration_seconds) AS seconds, COUNT(*) AS sessions
+       FROM study_sessions
+       WHERE user_id = ?
+       GROUP BY category
+       ORDER BY seconds DESC`,
+      [uid]
+    ),
+    db.all(
+      `SELECT * FROM study_sessions
+       WHERE user_id = ?
+       ORDER BY id DESC LIMIT 12`,
+      [uid]
+    ),
+  ]);
 
-  const byDateRows = db.prepare(`
-    SELECT date_key, SUM(duration_seconds) AS seconds
-    FROM study_sessions
-    WHERE user_id = ?
-    GROUP BY date_key
-    ORDER BY date_key DESC
-  `).all(uid);
+  const dailyGoalMin = Math.max(5, Number(settings.daily_goal_minutes || 30));
   const dateMap = new Map(byDateRows.map((r) => [r.date_key, Number(r.seconds || 0)]));
 
   let streak = 0;
@@ -241,20 +292,6 @@ function getStudyTimeStats(db, userId) {
     });
   }
 
-  const byCategory = db.prepare(`
-    SELECT category, SUM(duration_seconds) AS seconds, COUNT(*) AS sessions
-    FROM study_sessions
-    WHERE user_id = ?
-    GROUP BY category
-    ORDER BY seconds DESC
-  `).all(uid);
-
-  const recentSessions = db.prepare(`
-    SELECT * FROM study_sessions
-    WHERE user_id = ?
-    ORDER BY id DESC LIMIT 12
-  `).all(uid);
-
   return {
     today_key: todayKey,
     today_seconds: Number(todayRow?.total || 0),
@@ -268,18 +305,21 @@ function getStudyTimeStats(db, userId) {
   };
 }
 
-function getDictationStats(db, userId) {
+async function getDictationStats(db, userId) {
   const uid = Number(userId);
-  const totalsByLevel = db.prepare('SELECT hsk_level, COUNT(*) AS total FROM dictation_sentences GROUP BY hsk_level').all();
-  const attemptsByLevel = db.prepare(`
-    SELECT hsk_level,
-           COUNT(*) AS attempts,
-           COUNT(DISTINCT sentence_id) AS practiced_sentences,
-           ROUND(AVG(accuracy), 1) AS avg_accuracy
-    FROM dictation_attempts
-    WHERE user_id = ?
-    GROUP BY hsk_level
-  `).all(uid);
+  const [totalsByLevel, attemptsByLevel] = await Promise.all([
+    db.all('SELECT hsk_level, COUNT(*) AS total FROM dictation_sentences GROUP BY hsk_level ORDER BY hsk_level ASC'),
+    db.all(
+      `SELECT hsk_level,
+              COUNT(*) AS attempts,
+              COUNT(DISTINCT sentence_id) AS practiced_sentences,
+              ROUND(AVG(accuracy), 1) AS avg_accuracy
+       FROM dictation_attempts
+       WHERE user_id = ?
+       GROUP BY hsk_level`,
+      [uid]
+    ),
+  ]);
 
   const attemptMap = new Map(attemptsByLevel.map((r) => [r.hsk_level, r]));
   const perLevel = [];
@@ -306,87 +346,111 @@ function getDictationStats(db, userId) {
   };
 }
 
-function buildDashboardData(db, userId) {
+async function buildDashboardData(db, userId) {
   const uid = Number(userId);
   const nowIso = new Date().toISOString();
 
-  const vocabTotal = db.prepare('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ?').get(uid).c;
-  const vocabNew = db.prepare("SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND status = 'new'").get(uid).c;
-  const vocabLearning = db.prepare("SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND status = 'learning'").get(uid).c;
-  const vocabReview = db.prepare("SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND status = 'review'").get(uid).c;
-  const vocabMastered = db.prepare("SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND status = 'mastered'").get(uid).c;
-  const srsDueNow = db.prepare('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND due_at <= ?').get(uid, nowIso).c;
+  const [
+    vocabSummary,
+    srsDueRow,
+    grammarSummary,
+    grammarAttRow,
+    studyTime,
+    dictationStats,
+    cvTotalRows,
+    cvLearnedRows,
+    cgTotalRows,
+    cgLearnedRows,
+    latestNews,
+    newsStatus,
+    recRow,
+    readRow,
+  ] = await Promise.all([
+    db.get(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) AS cnt_new,
+              SUM(CASE WHEN status = 'learning' THEN 1 ELSE 0 END) AS cnt_learning,
+              SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) AS cnt_review,
+              SUM(CASE WHEN status = 'mastered' THEN 1 ELSE 0 END) AS cnt_mastered
+       FROM user_vocab WHERE user_id = ?`,
+      [uid]
+    ),
+    db.get('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND due_at <= ?', [uid, nowIso]),
+    db.get('SELECT COUNT(*) AS total, ROUND(AVG(mastery_score), 0) AS avg_score FROM user_grammar WHERE user_id = ?', [uid]),
+    db.get('SELECT COUNT(*) AS c FROM grammar_attempts WHERE user_id = ?', [uid]),
+    getStudyTimeStats(db, uid),
+    getDictationStats(db, uid),
+    db.all('SELECT hsk_level, COUNT(*) AS c FROM curriculum_vocab GROUP BY hsk_level'),
+    db.all(
+      `SELECT c.hsk_level, COUNT(*) AS c FROM curriculum_vocab c
+       INNER JOIN user_vocab u ON u.hanzi = c.hanzi AND u.user_id = ?
+       GROUP BY c.hsk_level`,
+      [uid]
+    ),
+    db.all('SELECT hsk_level, COUNT(*) AS c FROM curriculum_grammar GROUP BY hsk_level'),
+    db.all(
+      `SELECT c.hsk_level, COUNT(*) AS c FROM curriculum_grammar c
+       INNER JOIN user_grammar u ON u.code = c.code AND u.user_id = ?
+       GROUP BY c.hsk_level`,
+      [uid]
+    ),
+    db.get(
+      `SELECT n.id, n.title, n.source_name, n.published_at, n.hsk_level_est, n.summary_vi,
+              COALESCE(uns.is_read, 0) AS is_read
+       FROM news_articles n
+       LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
+       ORDER BY n.published_at DESC, n.id DESC LIMIT 1`,
+      [uid]
+    ),
+    getNewsStatus(db),
+    db.get('SELECT COUNT(*) AS c FROM recordings WHERE user_id = ?', [uid]),
+    db.get('SELECT COUNT(*) AS c FROM readings WHERE user_id = ?', [uid]),
+  ]);
 
-  const grammarTotal = db.prepare('SELECT COUNT(*) AS c FROM user_grammar WHERE user_id = ?').get(uid).c;
-  const grammarAvgRow = db.prepare('SELECT ROUND(AVG(mastery_score), 0) AS avg_score FROM user_grammar WHERE user_id = ?').get(uid);
-  const grammarAttemptsCount = db.prepare('SELECT COUNT(*) AS c FROM grammar_attempts WHERE user_id = ?').get(uid).c;
-
-  const studyTime = getStudyTimeStats(db, uid);
-  const dictationStats = getDictationStats(db, uid);
+  const cvTotalMap = new Map(cvTotalRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
+  const cvLearnedMap = new Map(cvLearnedRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
+  const cgTotalMap = new Map(cgTotalRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
+  const cgLearnedMap = new Map(cgLearnedRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
 
   const curriculumProgress = [];
   for (let lvl = 1; lvl <= 5; lvl++) {
-    const cvTotal = db.prepare('SELECT COUNT(*) AS c FROM curriculum_vocab WHERE hsk_level = ?').get(lvl).c;
-    const cvLearned = db.prepare(`
-      SELECT COUNT(*) AS c FROM curriculum_vocab c
-      INNER JOIN user_vocab u ON u.hanzi = c.hanzi AND u.user_id = ?
-      WHERE c.hsk_level = ?
-    `).get(uid, lvl).c;
-    const cgTotal = db.prepare('SELECT COUNT(*) AS c FROM curriculum_grammar WHERE hsk_level = ?').get(lvl).c;
-    const cgLearned = db.prepare(`
-      SELECT COUNT(*) AS c FROM curriculum_grammar c
-      INNER JOIN user_grammar u ON u.code = c.code AND u.user_id = ?
-      WHERE c.hsk_level = ?
-    `).get(uid, lvl).c;
     curriculumProgress.push({
       hsk_level: lvl,
-      vocab_total: cvTotal,
-      vocab_learned: cvLearned,
-      grammar_total: cgTotal,
-      grammar_learned: cgLearned,
+      vocab_total: cvTotalMap.get(lvl) || 0,
+      vocab_learned: cvLearnedMap.get(lvl) || 0,
+      grammar_total: cgTotalMap.get(lvl) || 0,
+      grammar_learned: cgLearnedMap.get(lvl) || 0,
     });
   }
 
-  const latestNews = db.prepare(`
-    SELECT n.id, n.title, n.source_name, n.published_at, n.hsk_level_est, n.summary_vi,
-           COALESCE(uns.is_read, 0) AS is_read
-    FROM news_articles n
-    LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
-    ORDER BY n.published_at DESC, n.id DESC LIMIT 1
-  `).get(uid) || null;
-
-  const newsStatus = getNewsStatus(db);
-  const recordingsCount = db.prepare('SELECT COUNT(*) AS c FROM recordings WHERE user_id = ?').get(uid).c;
-  const readingsCount = db.prepare('SELECT COUNT(*) AS c FROM readings WHERE user_id = ?').get(uid).c;
-
   return {
     vocab_stats: {
-      total: vocabTotal,
-      new: vocabNew,
-      learning: vocabLearning,
-      review: vocabReview,
-      mastered: vocabMastered,
-      due_now: srsDueNow,
+      total: Number(vocabSummary?.total || 0),
+      new: Number(vocabSummary?.cnt_new || 0),
+      learning: Number(vocabSummary?.cnt_learning || 0),
+      review: Number(vocabSummary?.cnt_review || 0),
+      mastered: Number(vocabSummary?.cnt_mastered || 0),
+      due_now: Number(srsDueRow?.c || 0),
     },
     grammar_stats: {
-      total: grammarTotal,
-      avg_mastery: Number(grammarAvgRow?.avg_score || 0),
-      attempts_count: grammarAttemptsCount,
+      total: Number(grammarSummary?.total || 0),
+      avg_mastery: Number(grammarSummary?.avg_score || 0),
+      attempts_count: Number(grammarAttRow?.c || 0),
     },
     dictation_stats: dictationStats,
     study_time: studyTime,
     curriculum_progress: curriculumProgress,
     news: {
-      latest: latestNews,
+      latest: latestNews || null,
       status: newsStatus,
     },
-    recordings_count: recordingsCount,
-    readings_count: readingsCount,
+    recordings_count: Number(recRow?.c || 0),
+    readings_count: Number(readRow?.c || 0),
   };
 }
 
 async function handleApi(req, res, urlObj) {
-  const db = getDb();
+  const db = await getDb();
   const pathname = urlObj.pathname;
   const method = req.method.toUpperCase();
 
@@ -395,25 +459,28 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, {
       ok: true,
       status: 'healthy',
+      storage: db.isRemote ? 'turso-cloud' : 'local-sqlite',
       uptime: Math.round(process.uptime()),
     });
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {
-    const user = getAuthenticatedUser(db, req);
-    const hasUsers = db.prepare('SELECT COUNT(*) AS c FROM users').get().c > 0;
+    const [user, countRow] = await Promise.all([
+      getAuthenticatedUser(db, req),
+      db.get('SELECT COUNT(*) AS c FROM users'),
+    ]);
     return sendJson(res, 200, {
       authenticated: Boolean(user),
       user,
-      has_users: hasUsers,
+      has_users: Number(countRow?.c || 0) > 0,
     });
   }
 
   if (pathname === '/api/auth/register' && method === 'POST') {
     const body = await readRequestBody(req);
     try {
-      const user = registerUser(db, body);
-      const token = createSession(db, user.id);
+      const user = await registerUser(db, body);
+      const token = await createSession(db, user.id);
       setSessionCookie(req, res, token);
       return sendJson(res, 200, { ok: true, user });
     } catch (err) {
@@ -424,8 +491,8 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/api/auth/login' && method === 'POST') {
     const body = await readRequestBody(req);
     try {
-      const user = loginUser(db, body);
-      const token = createSession(db, user.id);
+      const user = await loginUser(db, body);
+      const token = await createSession(db, user.id);
       setSessionCookie(req, res, token);
       return sendJson(res, 200, { ok: true, user });
     } catch (err) {
@@ -435,13 +502,13 @@ async function handleApi(req, res, urlObj) {
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
     const token = extractToken(req);
-    deleteSession(db, token);
+    await deleteSession(db, token);
     clearSessionCookie(req, res);
     return sendJson(res, 200, { ok: true });
   }
 
   // ---------------- AUTHENTICATION GATE ----------------
-  const user = getAuthenticatedUser(db, req);
+  const user = await getAuthenticatedUser(db, req);
   if (!user) {
     return sendJson(res, 401, { error: 'Vui lòng đăng nhập để tiếp tục.' });
   }
@@ -450,7 +517,7 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/api/auth/change-password' && method === 'POST') {
     const body = await readRequestBody(req);
     try {
-      changePassword(db, userId, body.current_password, body.new_password);
+      await changePassword(db, userId, body.current_password, body.new_password);
       return sendJson(res, 200, { ok: true });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
@@ -459,12 +526,12 @@ async function handleApi(req, res, urlObj) {
 
   // ---------------- DASHBOARD ----------------
   if (pathname === '/api/dashboard' && method === 'GET') {
-    return sendJson(res, 200, buildDashboardData(db, userId));
+    return sendJson(res, 200, await buildDashboardData(db, userId));
   }
 
   // ---------------- TEXTBOOKS (PDF) ----------------
   if (pathname === '/api/textbooks' && method === 'GET') {
-    const list = TEXTBOOKS.map((tb) => {
+    const list = await Promise.all(TEXTBOOKS.map(async (tb) => {
       let available = false;
       let fileSizeMB = 0;
       try {
@@ -472,13 +539,14 @@ async function handleApi(req, res, urlObj) {
         available = st.isFile();
         fileSizeMB = Number((st.size / (1024 * 1024)).toFixed(1));
       } catch (_) {}
-      const lessons = db.prepare(`
-        SELECT lesson, COUNT(*) AS vocab_count
-        FROM curriculum_vocab
-        WHERE hsk_level = ?
-        GROUP BY lesson
-        ORDER BY lesson ASC
-      `).all(tb.hsk_level);
+      const lessons = await db.all(
+        `SELECT lesson, COUNT(*) AS vocab_count
+         FROM curriculum_vocab
+         WHERE hsk_level = ?
+         GROUP BY lesson
+         ORDER BY lesson ASC`,
+        [tb.hsk_level]
+      );
       return {
         id: tb.id,
         hsk_level: tb.hsk_level,
@@ -488,7 +556,7 @@ async function handleApi(req, res, urlObj) {
         file_size_mb: fileSizeMB,
         lessons,
       };
-    });
+    }));
     return sendJson(res, 200, { textbooks: list });
   }
 
@@ -531,7 +599,7 @@ async function handleApi(req, res, urlObj) {
       params.push(`%${search}%`, `%${search}%`, `%${search}%`);
     }
 
-    const items = db.prepare(`SELECT * FROM user_vocab WHERE ${clauses.join(' AND ')} ORDER BY id DESC`).all(...params);
+    const items = await db.all(`SELECT * FROM user_vocab WHERE ${clauses.join(' AND ')} ORDER BY id DESC`, params);
     return sendJson(res, 200, { items, total: items.length });
   }
 
@@ -539,15 +607,16 @@ async function handleApi(req, res, urlObj) {
     const hsk = Number(urlObj.searchParams.get('hsk') || 0);
     const where = hsk > 0 ? 'WHERE c.hsk_level = ?' : '';
     const params = hsk > 0 ? [userId, hsk] : [userId];
-    const rows = db.prepare(`
-      SELECT c.*,
-             CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS is_learned,
-             u.status AS user_status
-      FROM curriculum_vocab c
-      LEFT JOIN user_vocab u ON u.hanzi = c.hanzi AND u.user_id = ?
-      ${where}
-      ORDER BY c.hsk_level ASC, c.lesson ASC, c.id ASC
-    `).all(...params);
+    const rows = await db.all(
+      `SELECT c.*,
+              CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS is_learned,
+              u.status AS user_status
+       FROM curriculum_vocab c
+       LEFT JOIN user_vocab u ON u.hanzi = c.hanzi AND u.user_id = ?
+       ${where}
+       ORDER BY c.hsk_level ASC, c.lesson ASC, c.id ASC`,
+      params
+    );
     return sendJson(res, 200, { items: rows });
   }
 
@@ -558,21 +627,21 @@ async function handleApi(req, res, urlObj) {
     const includeGrammar = body.include_grammar !== false;
 
     const vocabRows = lesson > 0
-      ? db.prepare('SELECT * FROM curriculum_vocab WHERE hsk_level = ? AND lesson = ?').all(hskLevel, lesson)
-      : db.prepare('SELECT * FROM curriculum_vocab WHERE hsk_level = ?').all(hskLevel);
+      ? await db.all('SELECT * FROM curriculum_vocab WHERE hsk_level = ? AND lesson = ?', [hskLevel, lesson])
+      : await db.all('SELECT * FROM curriculum_vocab WHERE hsk_level = ?', [hskLevel]);
 
-    const vocabRes = upsertUserVocabItems(db, userId, vocabRows, `curriculum_hsk${hskLevel}_l${lesson || 'all'}`);
+    const vocabRes = await upsertUserVocabItems(db, userId, vocabRows, `curriculum_hsk${hskLevel}_l${lesson || 'all'}`);
 
     let grammarRes = { added: 0, skipped: 0 };
     if (includeGrammar) {
       const grammarRows = lesson > 0
-        ? db.prepare('SELECT * FROM curriculum_grammar WHERE hsk_level = ? AND lesson = ?').all(hskLevel, lesson)
-        : db.prepare('SELECT * FROM curriculum_grammar WHERE hsk_level = ?').all(hskLevel);
+        ? await db.all('SELECT * FROM curriculum_grammar WHERE hsk_level = ? AND lesson = ?', [hskLevel, lesson])
+        : await db.all('SELECT * FROM curriculum_grammar WHERE hsk_level = ?', [hskLevel]);
       const mapped = grammarRows.map((g) => ({
         ...g,
         examples: JSON.parse(g.examples_json || '[]'),
       }));
-      grammarRes = upsertUserGrammarItems(db, userId, mapped, `curriculum_hsk${hskLevel}`);
+      grammarRes = await upsertUserGrammarItems(db, userId, mapped, `curriculum_hsk${hskLevel}`);
     }
 
     return sendJson(res, 200, {
@@ -590,11 +659,11 @@ async function handleApi(req, res, urlObj) {
     const source = body.source || 'auto_push';
     let result;
     if (typeof body.text === 'string' && body.text.trim()) {
-      result = smartParseAndPushVocab(db, userId, body.text, source);
+      result = await smartParseAndPushVocab(db, userId, body.text, source);
     } else if (Array.isArray(body.items)) {
-      result = upsertUserVocabItems(db, userId, body.items, source);
+      result = await upsertUserVocabItems(db, userId, body.items, source);
     } else if (body.hanzi) {
-      result = upsertUserVocabItems(db, userId, [body], source);
+      result = await upsertUserVocabItems(db, userId, [body], source);
     } else {
       return sendJson(res, 400, { error: 'Vui lòng nhập từ vựng hoặc đoạn văn bản tiếng Trung.' });
     }
@@ -605,45 +674,46 @@ async function handleApi(req, res, urlObj) {
   if (vocabIdMatch && method === 'PUT') {
     const id = Number(vocabIdMatch[1]);
     const body = await readRequestBody(req);
-    const existing = db.prepare('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?').get(id, userId);
+    const existing = await db.get('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?', [id, userId]);
     if (!existing) return sendJson(res, 404, { error: 'Không tìm thấy từ vựng.' });
 
-    db.prepare(`
-      UPDATE user_vocab
-      SET hanzi = ?, pinyin = ?, meaning_vi = ?, pos = ?, hsk_level = ?, lesson = ?,
-          example_zh = ?, example_pinyin = ?, example_vi = ?, notes = ?
-      WHERE id = ? AND user_id = ?
-    `).run(
-      String(body.hanzi ?? existing.hanzi).trim(),
-      String(body.pinyin ?? existing.pinyin).trim(),
-      String(body.meaning_vi ?? existing.meaning_vi).trim(),
-      String(body.pos ?? existing.pos).trim(),
-      Number(body.hsk_level ?? existing.hsk_level),
-      Number(body.lesson ?? existing.lesson),
-      String(body.example_zh ?? existing.example_zh).trim(),
-      String(body.example_pinyin ?? existing.example_pinyin).trim(),
-      String(body.example_vi ?? existing.example_vi).trim(),
-      String(body.notes ?? existing.notes).trim(),
-      id,
-      userId
+    await db.run(
+      `UPDATE user_vocab
+       SET hanzi = ?, pinyin = ?, meaning_vi = ?, pos = ?, hsk_level = ?, lesson = ?,
+           example_zh = ?, example_pinyin = ?, example_vi = ?, notes = ?
+       WHERE id = ? AND user_id = ?`,
+      [
+        String(body.hanzi ?? existing.hanzi).trim(),
+        String(body.pinyin ?? existing.pinyin).trim(),
+        String(body.meaning_vi ?? existing.meaning_vi).trim(),
+        String(body.pos ?? existing.pos).trim(),
+        Number(body.hsk_level ?? existing.hsk_level),
+        Number(body.lesson ?? existing.lesson),
+        String(body.example_zh ?? existing.example_zh).trim(),
+        String(body.example_pinyin ?? existing.example_pinyin).trim(),
+        String(body.example_vi ?? existing.example_vi).trim(),
+        String(body.notes ?? existing.notes).trim(),
+        id,
+        userId,
+      ]
     );
-    return sendJson(res, 200, { ok: true, item: db.prepare('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?').get(id, userId) });
+    return sendJson(res, 200, { ok: true, item: await db.get('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?', [id, userId]) });
   }
 
   if (vocabIdMatch && method === 'DELETE') {
     const id = Number(vocabIdMatch[1]);
-    db.prepare('DELETE FROM user_vocab WHERE id = ? AND user_id = ?').run(id, userId);
+    await db.run('DELETE FROM user_vocab WHERE id = ? AND user_id = ?', [id, userId]);
     return sendJson(res, 200, { ok: true });
   }
 
   // ---------------- AUTO IMPORT FOLDER ----------------
   if (pathname === '/api/auto-import/scan' && method === 'POST') {
-    const processed = scanAutoImportFolder(db, userId);
+    const processed = db.isRemote ? [] : await scanAutoImportFolder(db, userId);
     return sendJson(res, 200, { ok: true, processed, folder: AUTO_IMPORT_DIR });
   }
 
   if (pathname === '/api/auto-import/logs' && method === 'GET') {
-    const logs = db.prepare('SELECT * FROM import_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(userId);
+    const logs = await db.all('SELECT * FROM import_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30', [userId]);
     return sendJson(res, 200, { logs, folder: AUTO_IMPORT_DIR });
   }
 
@@ -652,28 +722,28 @@ async function handleApi(req, res, urlObj) {
     const hsk = Number(urlObj.searchParams.get('hsk') || 0);
     const limit = Math.min(100, Math.max(5, Number(urlObj.searchParams.get('limit') || 30)));
     const nowIso = new Date().toISOString();
+    const todayPrefix = getLocalDateKey();
 
     const dueQuery = hsk > 0
       ? 'SELECT * FROM user_vocab WHERE user_id = ? AND due_at <= ? AND hsk_level = ? ORDER BY due_at ASC, id ASC LIMIT ?'
       : 'SELECT * FROM user_vocab WHERE user_id = ? AND due_at <= ? ORDER BY due_at ASC, id ASC LIMIT ?';
-    const dueCards = hsk > 0
-      ? db.prepare(dueQuery).all(userId, nowIso, hsk, limit)
-      : db.prepare(dueQuery).all(userId, nowIso, limit);
+
+    const [dueCards, upcomingRow, reviewedRow] = await Promise.all([
+      hsk > 0 ? db.all(dueQuery, [userId, nowIso, hsk, limit]) : db.all(dueQuery, [userId, nowIso, limit]),
+      db.get('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND due_at > ?', [userId, nowIso]),
+      db.get('SELECT COUNT(*) AS c FROM srs_reviews WHERE user_id = ? AND substr(reviewed_at, 1, 10) = ?', [userId, todayPrefix]),
+    ]);
 
     const queue = dueCards.map((c) => ({
       ...c,
       interval_previews: previewIntervals(c),
     }));
 
-    const upcomingCount = db.prepare('SELECT COUNT(*) AS c FROM user_vocab WHERE user_id = ? AND due_at > ?').get(userId, nowIso).c;
-    const todayPrefix = getLocalDateKey();
-    const reviewedToday = db.prepare('SELECT COUNT(*) AS c FROM srs_reviews WHERE user_id = ? AND substr(reviewed_at, 1, 10) = ?').get(userId, todayPrefix).c;
-
     return sendJson(res, 200, {
       queue,
       due_count: queue.length,
-      upcoming_count: upcomingCount,
-      reviewed_today: reviewedToday,
+      upcoming_count: Number(upcomingRow?.c || 0),
+      reviewed_today: Number(reviewedRow?.c || 0),
     });
   }
 
@@ -681,41 +751,36 @@ async function handleApi(req, res, urlObj) {
     const body = await readRequestBody(req);
     const vocabId = Number(body.vocab_id);
     const quality = Number(body.quality);
-    const card = db.prepare('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?').get(vocabId, userId);
+    const card = await db.get('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?', [vocabId, userId]);
     if (!card) return sendJson(res, 404, { error: 'Không tìm thấy thẻ từ vựng.' });
 
     const next = calculateSM2(card, quality);
-    db.exec('BEGIN');
-    try {
-      db.prepare(`
-        UPDATE user_vocab
-        SET ease_factor = ?, interval_days = ?, repetitions = ?, lapses = ?,
-            status = ?, due_at = ?, last_reviewed_at = ?
-        WHERE id = ? AND user_id = ?
-      `).run(
-        next.ease_factor,
-        next.interval_days,
-        next.repetitions,
-        next.lapses,
-        next.status,
-        next.due_at,
-        next.last_reviewed_at,
-        vocabId,
-        userId
-      );
+    await db.batch([
+      {
+        sql: `UPDATE user_vocab
+              SET ease_factor = ?, interval_days = ?, repetitions = ?, lapses = ?,
+                  status = ?, due_at = ?, last_reviewed_at = ?
+              WHERE id = ? AND user_id = ?`,
+        params: [
+          next.ease_factor,
+          next.interval_days,
+          next.repetitions,
+          next.lapses,
+          next.status,
+          next.due_at,
+          next.last_reviewed_at,
+          vocabId,
+          userId,
+        ],
+      },
+      {
+        sql: `INSERT INTO srs_reviews (user_id, vocab_id, quality, prev_interval, next_interval, reviewed_at)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        params: [userId, vocabId, quality, card.interval_days || 0, next.interval_days, next.last_reviewed_at],
+      },
+    ], { transactional: true });
 
-      db.prepare(`
-        INSERT INTO srs_reviews (user_id, vocab_id, quality, prev_interval, next_interval, reviewed_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(userId, vocabId, quality, card.interval_days || 0, next.interval_days, next.last_reviewed_at);
-
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-
-    const updated = db.prepare('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?').get(vocabId, userId);
+    const updated = await db.get('SELECT * FROM user_vocab WHERE id = ? AND user_id = ?', [vocabId, userId]);
     return sendJson(res, 200, { ok: true, card: updated });
   }
 
@@ -723,8 +788,8 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/api/grammar' && method === 'GET') {
     const hsk = Number(urlObj.searchParams.get('hsk') || 0);
     const rows = hsk > 0
-      ? db.prepare('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY id DESC').all(userId, hsk)
-      : db.prepare('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY id DESC').all(userId);
+      ? await db.all('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY id DESC', [userId, hsk])
+      : await db.all('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY id DESC', [userId]);
     const items = rows.map((r) => ({ ...r, examples: JSON.parse(r.examples_json || '[]') }));
     return sendJson(res, 200, { items });
   }
@@ -733,15 +798,16 @@ async function handleApi(req, res, urlObj) {
     const hsk = Number(urlObj.searchParams.get('hsk') || 0);
     const where = hsk > 0 ? 'WHERE c.hsk_level = ?' : '';
     const params = hsk > 0 ? [userId, hsk] : [userId];
-    const rows = db.prepare(`
-      SELECT c.*,
-             CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS is_learned,
-             u.mastery_score AS mastery_score
-      FROM curriculum_grammar c
-      LEFT JOIN user_grammar u ON u.code = c.code AND u.user_id = ?
-      ${where}
-      ORDER BY c.hsk_level ASC, c.lesson ASC, c.id ASC
-    `).all(...params);
+    const rows = await db.all(
+      `SELECT c.*,
+              CASE WHEN u.id IS NOT NULL THEN 1 ELSE 0 END AS is_learned,
+              u.mastery_score AS mastery_score
+       FROM curriculum_grammar c
+       LEFT JOIN user_grammar u ON u.code = c.code AND u.user_id = ?
+       ${where}
+       ORDER BY c.hsk_level ASC, c.lesson ASC, c.id ASC`,
+      params
+    );
     const items = rows.map((r) => ({ ...r, examples: JSON.parse(r.examples_json || '[]') }));
     return sendJson(res, 200, { items });
   }
@@ -752,16 +818,16 @@ async function handleApi(req, res, urlObj) {
     if (Array.isArray(body.ids) && body.ids.length > 0) {
       const ids = body.ids.map(Number).filter(Boolean);
       const placeholders = ids.map(() => '?').join(',');
-      rows = db.prepare(`SELECT * FROM curriculum_grammar WHERE id IN (${placeholders})`).all(...ids);
+      rows = await db.all(`SELECT * FROM curriculum_grammar WHERE id IN (${placeholders})`, ids);
     } else if (body.hsk_level) {
       const hsk = Number(body.hsk_level);
       const lesson = Number(body.lesson || 0);
       rows = lesson > 0
-        ? db.prepare('SELECT * FROM curriculum_grammar WHERE hsk_level = ? AND lesson = ?').all(hsk, lesson)
-        : db.prepare('SELECT * FROM curriculum_grammar WHERE hsk_level = ?').all(hsk);
+        ? await db.all('SELECT * FROM curriculum_grammar WHERE hsk_level = ? AND lesson = ?', [hsk, lesson])
+        : await db.all('SELECT * FROM curriculum_grammar WHERE hsk_level = ?', [hsk]);
     }
     const items = rows.map((g) => ({ ...g, examples: JSON.parse(g.examples_json || '[]') }));
-    const resPush = upsertUserGrammarItems(db, userId, items, 'curriculum');
+    const resPush = await upsertUserGrammarItems(db, userId, items, 'curriculum');
     return sendJson(res, 200, { ok: true, ...resPush });
   }
 
@@ -781,7 +847,7 @@ async function handleApi(req, res, urlObj) {
           tokens: Array.isArray(body.tokens) ? body.tokens : [],
         }] : []);
 
-    const resPush = upsertUserGrammarItems(db, userId, [{
+    const resPush = await upsertUserGrammarItems(db, userId, [{
       pattern,
       title,
       hsk_level: Number(body.hsk_level || 1),
@@ -796,13 +862,13 @@ async function handleApi(req, res, urlObj) {
 
   const grammarIdMatch = pathname.match(/^\/api\/grammar\/(\d+)$/);
   if (grammarIdMatch && method === 'DELETE') {
-    db.prepare('DELETE FROM user_grammar WHERE id = ? AND user_id = ?').run(Number(grammarIdMatch[1]), userId);
+    await db.run('DELETE FROM user_grammar WHERE id = ? AND user_id = ?', [Number(grammarIdMatch[1]), userId]);
     return sendJson(res, 200, { ok: true });
   }
 
   if (pathname === '/api/grammar/generate-quiz' && method === 'POST') {
     const body = await readRequestBody(req);
-    const quiz = generateGrammarQuiz(db, userId, body);
+    const quiz = await generateGrammarQuiz(db, userId, body);
     if (quiz.error && quiz.questions.length === 0) {
       return sendJson(res, 400, quiz);
     }
@@ -811,12 +877,12 @@ async function handleApi(req, res, urlObj) {
 
   if (pathname === '/api/grammar/submit-quiz' && method === 'POST') {
     const body = await readRequestBody(req);
-    const result = gradeGrammarQuiz(db, userId, body.answers || [], body.hsk_filter || 'all');
+    const result = await gradeGrammarQuiz(db, userId, body.answers || [], body.hsk_filter || 'all');
     return sendJson(res, 200, result);
   }
 
   if (pathname === '/api/grammar/history' && method === 'GET') {
-    const rows = db.prepare('SELECT * FROM grammar_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(userId);
+    const rows = await db.all('SELECT * FROM grammar_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 20', [userId]);
     return sendJson(res, 200, { history: rows });
   }
 
@@ -826,24 +892,26 @@ async function handleApi(req, res, urlObj) {
     const hskLevel = Number(urlObj.searchParams.get('hsk_level') || 1);
 
     if (mode === 'learned') {
-      const learnedRows = db.prepare(`
-        SELECT id, hsk_level, lesson, 'Từ đã học' AS topic, example_zh AS hanzi, example_pinyin AS pinyin, example_vi AS meaning_vi
-        FROM user_vocab
-        WHERE user_id = ? AND example_zh != ''
-        ORDER BY hsk_level ASC, id DESC
-        LIMIT 40
-      `).all(userId);
+      const learnedRows = await db.all(
+        `SELECT id, hsk_level, lesson, 'Từ đã học' AS topic, example_zh AS hanzi, example_pinyin AS pinyin, example_vi AS meaning_vi
+         FROM user_vocab
+         WHERE user_id = ? AND example_zh != ''
+         ORDER BY hsk_level ASC, id DESC
+         LIMIT 40`,
+        [userId]
+      );
       return sendJson(res, 200, { sentences: learnedRows, mode: 'learned' });
     }
 
-    const rows = db.prepare(`
-      SELECT s.*,
-             (SELECT MAX(accuracy) FROM dictation_attempts a WHERE a.sentence_id = s.id AND a.user_id = ?) AS best_accuracy,
-             (SELECT COUNT(*) FROM dictation_attempts a WHERE a.sentence_id = s.id AND a.user_id = ?) AS attempt_count
-      FROM dictation_sentences s
-      WHERE s.hsk_level = ?
-      ORDER BY s.lesson ASC, s.id ASC
-    `).all(userId, userId, hskLevel);
+    const rows = await db.all(
+      `SELECT s.*,
+              (SELECT MAX(accuracy) FROM dictation_attempts a WHERE a.sentence_id = s.id AND a.user_id = ?) AS best_accuracy,
+              (SELECT COUNT(*) FROM dictation_attempts a WHERE a.sentence_id = s.id AND a.user_id = ?) AS attempt_count
+       FROM dictation_sentences s
+       WHERE s.hsk_level = ?
+       ORDER BY s.lesson ASC, s.id ASC`,
+      [userId, userId, hskLevel]
+    );
     return sendJson(res, 200, { sentences: rows, hsk_level: hskLevel, mode: 'hsk' });
   }
 
@@ -856,21 +924,22 @@ async function handleApi(req, res, urlObj) {
     const accuracy = Number(body.accuracy || 0);
     const nowIso = new Date().toISOString();
 
-    db.prepare(`
-      INSERT INTO dictation_attempts (user_id, sentence_id, hsk_level, user_input, target_hanzi, accuracy, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(userId, sentenceId, hskLevel, userInput, targetHanzi, accuracy, nowIso);
+    await db.run(
+      `INSERT INTO dictation_attempts (user_id, sentence_id, hsk_level, user_input, target_hanzi, accuracy, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [userId, sentenceId, hskLevel, userInput, targetHanzi, accuracy, nowIso]
+    );
 
-    return sendJson(res, 200, { ok: true, stats: getDictationStats(db, userId) });
+    return sendJson(res, 200, { ok: true, stats: await getDictationStats(db, userId) });
   }
 
   if (pathname === '/api/dictation/stats' && method === 'GET') {
-    return sendJson(res, 200, getDictationStats(db, userId));
+    return sendJson(res, 200, await getDictationStats(db, userId));
   }
 
   // ---------------- READINGS ----------------
   if (pathname === '/api/readings' && method === 'GET') {
-    const rows = db.prepare('SELECT * FROM readings WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(userId);
+    const rows = await db.all('SELECT * FROM readings WHERE user_id = ? ORDER BY id DESC LIMIT 30', [userId]);
     return sendJson(res, 200, { readings: rows });
   }
 
@@ -882,13 +951,13 @@ async function handleApi(req, res, urlObj) {
 
   const readingCompleteMatch = pathname.match(/^\/api\/readings\/(\d+)\/complete$/);
   if (readingCompleteMatch && method === 'POST') {
-    db.prepare('UPDATE readings SET completed = 1 WHERE id = ? AND user_id = ?').run(Number(readingCompleteMatch[1]), userId);
+    await db.run('UPDATE readings SET completed = 1 WHERE id = ? AND user_id = ?', [Number(readingCompleteMatch[1]), userId]);
     return sendJson(res, 200, { ok: true });
   }
 
   const readingDelMatch = pathname.match(/^\/api\/readings\/(\d+)$/);
   if (readingDelMatch && method === 'DELETE') {
-    db.prepare('DELETE FROM readings WHERE id = ? AND user_id = ?').run(Number(readingDelMatch[1]), userId);
+    await db.run('DELETE FROM readings WHERE id = ? AND user_id = ?', [Number(readingDelMatch[1]), userId]);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -904,21 +973,29 @@ async function handleApi(req, res, urlObj) {
     const startedAt = body.started_at ? new Date(body.started_at) : new Date(endedAt.getTime() - duration * 1000);
     const dateKey = getLocalDateKey(endedAt);
 
-    db.prepare(`
-      INSERT INTO study_sessions (user_id, category, duration_seconds, started_at, ended_at, date_key)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(userId, category, duration, startedAt.toISOString(), endedAt.toISOString(), dateKey);
+    await db.run(
+      `INSERT INTO study_sessions (user_id, category, duration_seconds, started_at, ended_at, date_key)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [userId, category, duration, startedAt.toISOString(), endedAt.toISOString(), dateKey]
+    );
 
-    return sendJson(res, 200, { ok: true, stats: getStudyTimeStats(db, userId) });
+    return sendJson(res, 200, { ok: true, stats: await getStudyTimeStats(db, userId) });
   }
 
   if (pathname === '/api/study-time/stats' && method === 'GET') {
-    return sendJson(res, 200, getStudyTimeStats(db, userId));
+    return sendJson(res, 200, await getStudyTimeStats(db, userId));
   }
 
-  // ---------------- RECORDINGS ----------------
+  // ---------------- RECORDINGS (LƯU TRONG DB ĐỂ BỀN VỮNG TRÊN CLOUD) ----------------
   if (pathname === '/api/recordings' && method === 'GET') {
-    const rows = db.prepare('SELECT * FROM recordings WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(userId);
+    const rows = await db.all(
+      `SELECT id, user_id, hanzi, pinyin, meaning_vi, source, file_name, mime_type,
+              duration_sec, transcript, rating, notes, created_at
+       FROM recordings
+       WHERE user_id = ?
+       ORDER BY id DESC LIMIT 100`,
+      [userId]
+    );
     return sendJson(res, 200, { recordings: rows });
   }
 
@@ -932,6 +1009,10 @@ async function handleApi(req, res, urlObj) {
 
     const cleanB64 = audioB64.replace(/^data:[^;]+;base64,/, '');
     const buffer = Buffer.from(cleanB64, 'base64');
+    if (buffer.length > MAX_CLOUD_AUDIO_BYTES) {
+      return sendJson(res, 400, { error: 'Đoạn thu âm vượt quá 6MB.' });
+    }
+
     const mimeType = String(body.mime_type || 'audio/webm');
     let ext = '.webm';
     if (mimeType.includes('ogg')) ext = '.ogg';
@@ -939,37 +1020,50 @@ async function handleApi(req, res, urlObj) {
     else if (mimeType.includes('mp4') || mimeType.includes('m4a')) ext = '.mp4';
 
     const fileName = `${crypto.randomUUID()}${ext}`;
-    fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
-    fs.writeFileSync(path.join(RECORDINGS_DIR, fileName), buffer);
+    if (!db.isRemote) {
+      fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
+      fs.writeFileSync(path.join(RECORDINGS_DIR, fileName), buffer);
+    }
 
     const nowIso = new Date().toISOString();
-    const info = db.prepare(`
-      INSERT INTO recordings
-      (user_id, hanzi, pinyin, meaning_vi, source, file_name, mime_type, duration_sec, transcript, rating, notes, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      userId,
-      hanzi,
-      String(body.pinyin || '').trim(),
-      String(body.meaning_vi || '').trim(),
-      String(body.source || 'studio').trim(),
-      fileName,
-      mimeType,
-      Number(body.duration_sec || 0),
-      String(body.transcript || '').trim(),
-      Number(body.rating || 0),
-      String(body.notes || '').trim(),
-      nowIso
+    const info = await db.run(
+      `INSERT INTO recordings
+       (user_id, hanzi, pinyin, meaning_vi, source, file_name, mime_type, duration_sec, transcript, rating, notes, audio_data, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        userId,
+        hanzi,
+        String(body.pinyin || '').trim(),
+        String(body.meaning_vi || '').trim(),
+        String(body.source || 'studio').trim(),
+        fileName,
+        mimeType,
+        Number(body.duration_sec || 0),
+        String(body.transcript || '').trim(),
+        Number(body.rating || 0),
+        String(body.notes || '').trim(),
+        cleanB64,
+        nowIso,
+      ]
     );
 
-    const saved = db.prepare('SELECT * FROM recordings WHERE id = ?').get(info.lastInsertRowid);
+    const saved = await db.get(
+      `SELECT id, user_id, hanzi, pinyin, meaning_vi, source, file_name, mime_type,
+              duration_sec, transcript, rating, notes, created_at
+       FROM recordings WHERE id = ?`,
+      [info.lastInsertRowid]
+    );
     return sendJson(res, 200, { ok: true, recording: saved });
   }
 
   const recAudioMatch = pathname.match(/^\/api\/recordings\/(\d+)\/audio$/);
   if (recAudioMatch && method === 'GET') {
-    const rec = db.prepare('SELECT * FROM recordings WHERE id = ? AND user_id = ?').get(Number(recAudioMatch[1]), userId);
+    const rec = await db.get('SELECT * FROM recordings WHERE id = ? AND user_id = ?', [Number(recAudioMatch[1]), userId]);
     if (!rec) return sendJson(res, 404, { error: 'Không tìm thấy bản thu âm.' });
+    if (rec.audio_data) {
+      const buf = Buffer.from(rec.audio_data, 'base64');
+      return sendRangeBuffer(req, res, buf, rec.mime_type || 'audio/webm');
+    }
     const fullPath = path.join(RECORDINGS_DIR, rec.file_name);
     if (!fs.existsSync(fullPath)) return sendJson(res, 404, { error: 'File âm thanh không tồn tại.' });
     return streamRangeFile(req, res, fullPath, rec.mime_type || 'audio/webm');
@@ -979,60 +1073,70 @@ async function handleApi(req, res, urlObj) {
   if (recIdMatch && method === 'PATCH') {
     const id = Number(recIdMatch[1]);
     const body = await readRequestBody(req);
-    const existing = db.prepare('SELECT * FROM recordings WHERE id = ? AND user_id = ?').get(id, userId);
+    const existing = await db.get('SELECT * FROM recordings WHERE id = ? AND user_id = ?', [id, userId]);
     if (!existing) return sendJson(res, 404, { error: 'Không tìm thấy bản thu âm.' });
-    db.prepare('UPDATE recordings SET rating = ?, notes = ? WHERE id = ? AND user_id = ?').run(
+    await db.run('UPDATE recordings SET rating = ?, notes = ? WHERE id = ? AND user_id = ?', [
       body.rating !== undefined ? Number(body.rating) : existing.rating,
       body.notes !== undefined ? String(body.notes) : existing.notes,
       id,
-      userId
+      userId,
+    ]);
+    const updated = await db.get(
+      `SELECT id, user_id, hanzi, pinyin, meaning_vi, source, file_name, mime_type,
+              duration_sec, transcript, rating, notes, created_at
+       FROM recordings WHERE id = ? AND user_id = ?`,
+      [id, userId]
     );
-    return sendJson(res, 200, { ok: true, recording: db.prepare('SELECT * FROM recordings WHERE id = ? AND user_id = ?').get(id, userId) });
+    return sendJson(res, 200, { ok: true, recording: updated });
   }
 
   if (recIdMatch && method === 'DELETE') {
     const id = Number(recIdMatch[1]);
-    const existing = db.prepare('SELECT * FROM recordings WHERE id = ? AND user_id = ?').get(id, userId);
+    const existing = await db.get('SELECT * FROM recordings WHERE id = ? AND user_id = ?', [id, userId]);
     if (existing) {
-      const fullPath = path.join(RECORDINGS_DIR, existing.file_name);
-      if (fs.existsSync(fullPath)) {
-        try { fs.unlinkSync(fullPath); } catch (_) {}
+      if (!db.isRemote) {
+        const fullPath = path.join(RECORDINGS_DIR, existing.file_name);
+        if (fs.existsSync(fullPath)) {
+          try { fs.unlinkSync(fullPath); } catch (_) {}
+        }
       }
-      db.prepare('DELETE FROM recordings WHERE id = ? AND user_id = ?').run(id, userId);
+      await db.run('DELETE FROM recordings WHERE id = ? AND user_id = ?', [id, userId]);
     }
     return sendJson(res, 200, { ok: true });
   }
 
   // ---------------- CHINESE NEWS (3-DAY AUTO) ----------------
   if (pathname === '/api/news' && method === 'GET') {
-    const articles = db.prepare(`
-      SELECT n.id, n.title, n.source_name, n.source_url, n.published_at, n.fetched_at,
-             n.summary_vi, n.hsk_level_est, n.key_vocab_json,
-             COALESCE(uns.is_read, 0) AS is_read,
-             COALESCE(uns.mined_count, 0) AS mined_count
-      FROM news_articles n
-      LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
-      ORDER BY n.published_at DESC, n.id DESC
-    `).all(userId);
-    return sendJson(res, 200, {
-      articles,
-      status: getNewsStatus(db),
-    });
+    const [articles, status] = await Promise.all([
+      db.all(
+        `SELECT n.id, n.title, n.source_name, n.source_url, n.published_at, n.fetched_at,
+                n.summary_vi, n.hsk_level_est, n.key_vocab_json,
+                COALESCE(uns.is_read, 0) AS is_read,
+                COALESCE(uns.mined_count, 0) AS mined_count
+         FROM news_articles n
+         LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
+         ORDER BY n.published_at DESC, n.id DESC`,
+        [userId]
+      ),
+      getNewsStatus(db),
+    ]);
+    return sendJson(res, 200, { articles, status });
   }
 
   if (pathname === '/api/news/fetch-now' && method === 'POST') {
     const result = await fetchOnlineChineseArticle(db, { force: true });
-    return sendJson(res, 200, { ...result, status: getNewsStatus(db) });
+    return sendJson(res, 200, { ...result, status: await getNewsStatus(db) });
   }
 
   const newsReadMatch = pathname.match(/^\/api\/news\/(\d+)\/mark-read$/);
   if (newsReadMatch && method === 'POST') {
     const articleId = Number(newsReadMatch[1]);
-    db.prepare(`
-      INSERT INTO user_news_state (user_id, article_id, is_read, mined_count)
-      VALUES (?, ?, 1, 0)
-      ON CONFLICT(user_id, article_id) DO UPDATE SET is_read = 1
-    `).run(userId, articleId);
+    await db.run(
+      `INSERT INTO user_news_state (user_id, article_id, is_read, mined_count)
+       VALUES (?, ?, 1, 0)
+       ON CONFLICT(user_id, article_id) DO UPDATE SET is_read = 1`,
+      [userId, articleId]
+    );
     return sendJson(res, 200, { ok: true });
   }
 
@@ -1043,7 +1147,7 @@ async function handleApi(req, res, urlObj) {
     const hanzi = String(body.hanzi || '').trim();
     if (!hanzi) return sendJson(res, 400, { error: 'Thiếu từ cần đẩy vào SRS.' });
 
-    const resPush = upsertUserVocabItems(db, userId, [{
+    const resPush = await upsertUserVocabItems(db, userId, [{
       hanzi,
       pinyin: body.pinyin || '',
       meaning_vi: body.meaning_vi || '',
@@ -1052,11 +1156,12 @@ async function handleApi(req, res, urlObj) {
     }], `news:${articleId}`);
 
     if (resPush.added > 0) {
-      db.prepare(`
-        INSERT INTO user_news_state (user_id, article_id, is_read, mined_count)
-        VALUES (?, ?, 0, ?)
-        ON CONFLICT(user_id, article_id) DO UPDATE SET mined_count = mined_count + excluded.mined_count
-      `).run(userId, articleId, resPush.added);
+      await db.run(
+        `INSERT INTO user_news_state (user_id, article_id, is_read, mined_count)
+         VALUES (?, ?, 0, ?)
+         ON CONFLICT(user_id, article_id) DO UPDATE SET mined_count = mined_count + excluded.mined_count`,
+        [userId, articleId, resPush.added]
+      );
     }
     return sendJson(res, 200, { ok: true, ...resPush });
   }
@@ -1064,23 +1169,24 @@ async function handleApi(req, res, urlObj) {
   const newsIdMatch = pathname.match(/^\/api\/news\/(\d+)$/);
   if (newsIdMatch && method === 'GET') {
     const articleId = Number(newsIdMatch[1]);
-    const article = db.prepare(`
-      SELECT n.*,
-             COALESCE(uns.is_read, 0) AS is_read,
-             COALESCE(uns.mined_count, 0) AS mined_count
-      FROM news_articles n
-      LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
-      WHERE n.id = ?
-    `).get(userId, articleId);
+    const article = await db.get(
+      `SELECT n.*,
+              COALESCE(uns.is_read, 0) AS is_read,
+              COALESCE(uns.mined_count, 0) AS mined_count
+       FROM news_articles n
+       LEFT JOIN user_news_state uns ON uns.article_id = n.id AND uns.user_id = ?
+       WHERE n.id = ?`,
+      [userId, articleId]
+    );
     if (!article) return sendJson(res, 404, { error: 'Không tìm thấy bài báo.' });
     const paragraphs = String(article.content_zh || '').split(/\n\s*\n/).filter(Boolean);
-    const annotated_paragraphs = paragraphs.map((p) => annotateChineseText(db, userId, p));
+    const annotated_paragraphs = await Promise.all(paragraphs.map((p) => annotateChineseText(db, userId, p)));
     return sendJson(res, 200, { article, annotated_paragraphs });
   }
 
   // ---------------- SETTINGS ----------------
   if (pathname === '/api/settings' && method === 'GET') {
-    return sendJson(res, 200, { settings: getUserSettings(db, userId) });
+    return sendJson(res, 200, { settings: await getUserSettings(db, userId) });
   }
 
   if (pathname === '/api/settings' && method === 'PUT') {
@@ -1094,12 +1200,12 @@ async function handleApi(req, res, urlObj) {
       'ai_model',
     ];
     for (const k of userKeys) {
-      if (body[k] !== undefined) setUserSetting(db, userId, k, body[k]);
+      if (body[k] !== undefined) await setUserSetting(db, userId, k, body[k]);
     }
     if (body.news_interval_days !== undefined) {
-      setSetting(db, 'news_interval_days', body.news_interval_days);
+      await setSetting(db, 'news_interval_days', body.news_interval_days);
     }
-    return sendJson(res, 200, { ok: true, settings: getUserSettings(db, userId) });
+    return sendJson(res, 200, { ok: true, settings: await getUserSettings(db, userId) });
   }
 
   return sendJson(res, 404, { error: 'API không tồn tại.' });
@@ -1148,27 +1254,35 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const db = getDb();
-if (process.env.DISABLE_AUTO_IMPORT !== '1') {
-  try {
-    startWatcher(db);
-  } catch (err) {
-    console.warn('[AutoImport] Không thể bật theo dõi thư mục:', err.message);
+async function start() {
+  const db = await getDb();
+
+  if (!db.isRemote && process.env.DISABLE_AUTO_IMPORT !== '1') {
+    try {
+      startWatcher(db);
+    } catch (err) {
+      console.warn('[AutoImport] Không thể bật theo dõi thư mục:', err.message);
+    }
   }
+
+  setTimeout(() => {
+    shouldAutoFetch(db)
+      .then((due) => (due ? fetchOnlineChineseArticle(db) : null))
+      .catch(() => {});
+  }, 5000).unref();
+
+  setInterval(() => {
+    shouldAutoFetch(db)
+      .then((due) => (due ? fetchOnlineChineseArticle(db) : null))
+      .catch(() => {});
+  }, 60 * 60 * 1000).unref();
+
+  server.listen(PORT, HOST, () => {
+    console.log(`Hán Ngữ Studio [${db.isRemote ? 'Turso Cloud' : 'Local SQLite'}] đang chạy tại http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  });
 }
 
-setTimeout(() => {
-  if (shouldAutoFetch(db)) {
-    fetchOnlineChineseArticle(db).catch(() => {});
-  }
-}, 5000).unref();
-
-setInterval(() => {
-  if (shouldAutoFetch(db)) {
-    fetchOnlineChineseArticle(db).catch(() => {});
-  }
-}, 60 * 60 * 1000).unref();
-
-server.listen(PORT, HOST, () => {
-  console.log(`Hán Ngữ Studio đang chạy tại http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+start().catch((err) => {
+  console.error('Không thể khởi động server:', err);
+  process.exit(1);
 });

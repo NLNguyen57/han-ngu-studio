@@ -1,41 +1,47 @@
-# Hướng dẫn đưa Hán Ngữ Studio lên mạng chạy 24/7
+# Hướng dẫn đưa Hán Ngữ Studio lên mạng miễn phí & lưu dữ liệu vĩnh viễn
 
-Web đã được nâng cấp đầy đủ **Đăng nhập nhiều tài khoản** (mỗi người một kho từ vựng SRS, ngữ pháp, lịch sử bài đọc, bản thu âm và giờ học riêng) và đóng gói sẵn **Docker** + **Render Blueprint**.
+Web đã tích hợp **đa tài khoản đăng nhập** và hỗ trợ **Turso Cloud SQLite (miễn phí 100%, không cần thẻ tín dụng)** để toàn bộ tài khoản, từ vựng SRS, ngữ pháp, bài đọc, thời gian học và bản thu âm được lưu vĩnh viễn ngay cả khi dùng Render gói Free.
 
 ---
 
-## Bước 1: Đẩy mã nguồn `C:\tiengtrung` lên GitHub
-1. Tạo 1 repository mới (Public hoặc Private đều được) trên **https://github.com/new** (ví dụ tên `han-ngu-studio`).
-2. Mở Terminal / PowerShell tại `C:\tiengtrung` và chạy 3 lệnh sau (thay `<TEN_GITHUB>` bằng tên GitHub của bạn):
+## Phần 1: Đẩy code lên GitHub và Deploy lên Render
+
+1. Đẩy code từ `C:\tiengtrung` lên GitHub (`NLNguyen57/han-ngu-studio`):
    ```powershell
    cd C:\tiengtrung
-   git branch -M main
-   git remote add origin https://github.com/<TEN_GITHUB>/han-ngu-studio.git
-   git push -u origin main
+   git push
    ```
-   *(Thư mục `data/` cá nhân của bạn đã được loại trừ sẵn trong `.gitignore` nên không bị đẩy lên mạng.)*
+2. Vào **https://render.com** → **+ New** → **Blueprint** → chọn repo `han-ngu-studio` → điền tên → bấm **Deploy Blueprint**.
 
 ---
 
-## Bước 2: Deploy lên Render.com (Hoặc Railway.app)
+## Phần 2: Kết nối Turso Cloud (Miễn phí 100%, KHÔNG BAO GIỜ mất dữ liệu)
 
-### Cách A: Deploy trên Render.com (Tự nhận cấu hình từ `render.yaml`)
-1. Đăng nhập **https://render.com** bằng tài khoản GitHub.
-2. Chọn **New +** → **Blueprint** → chọn repo `han-ngu-studio` vừa đẩy lên → bấm **Apply**.
-3. Đợi khoảng 2–3 phút để build Docker `node:24-slim`. Khi trạng thái chuyển sang **Live**, bạn sẽ nhận được đường link dạng `https://han-ngu-studio.onrender.com`.
+Chỉ làm **1 lần duy nhất** trong 2 phút:
 
-> **Lưu ý quan trọng về lưu trữ lâu dài (Database SQLite + File thu âm):**
-> - Trên **Render gói Free**, ổ đĩa sẽ bị reset khi server ngủ dậy/deploy lại.
-> - Để lưu vĩnh viễn dữ liệu học cho bạn và bạn bè:
->   - **Trên Render (gói Starter ~7$/tháng):** Vào tab **Disks** → **Add Disk**, Mount Path = `/data`, rồi vào **Environment** đổi `DATA_DIR` thành `/data`.
->   - **Trên Railway.app (~5$/tháng hoặc dùng credit thử nghiệm):** Chọn **New Project → Deploy from GitHub repo** (tự nhận `Dockerfile`), sau đó chuột phải vào service → **Add Volume** gắn ở `/data` (`DATA_DIR=/data` đã đặt mặc định trong `Dockerfile`).
->   - **Hoặc chạy trên VPS riêng (Ubuntu/Windows):** Cài Docker hoặc Node v24 và chạy `docker build -t han-ngu . && docker run -d -p 3456:3456 -v $(pwd)/data:/data han-ngu`.
+1. Mở **https://turso.tech** → bấm **Sign Up / Get Started** → đăng nhập bằng tài khoản **GitHub** (không hỏi thẻ ngân hàng).
+2. Bấm **Create Database**:
+   - **Name**: `han-ngu-studio`
+   - **Location**: chọn khu vực gần Việt Nam nhất (ví dụ **Singapore** hoặc **Tokyo**).
+   - Bấm **Create**.
+3. Trong trang database vừa tạo, bấm **Create Token** (hoặc **Connect / Generate Token**):
+   - Copy dòng **Database URL** (dạng `libsql://han-ngu-studio-....turso.io`).
+   - Copy chuỗi **Auth Token** (chuỗi ký tự dài).
+4. Quay lại trang **Render** → bấm vào service **`han-ngu-studio`** → chọn tab **Environment** bên cột trái:
+   - Điền/thêm biến **`TURSO_DATABASE_URL`** = *(dán Database URL vừa copy)*
+   - Điền/thêm biến **`TURSO_AUTH_TOKEN`** = *(dán Auth Token vừa copy)*
+   - Bấm **Save, rebuild, and deploy**.
+5. Đợi 1–2 phút deploy xong, mở thử đường link:
+   ```
+   https://<link-render-cua-ban>/api/health
+   ```
+   Nếu thấy `"storage":"turso-cloud"` là toàn bộ dữ liệu học của bạn và bạn bè đã lưu vĩnh viễn trên mây!
 
 ---
 
-## Bước 3: Sử dụng & Mời bạn bè học chung
-1. Truy cập đường link web vừa deploy.
-2. **Bạn tạo tài khoản đầu tiên** → tài khoản này tự động có quyền **Admin**.
-3. Gửi đường link web cho bạn bè của bạn.
-4. Bạn của bạn mở link, chuyển sang tab **Tạo tài khoản mới**, tự đặt tên đăng nhập & mật khẩu riêng → hệ thống tự cấp sẵn bộ từ/ngữ pháp khởi đầu HSK 1 để vào học ngay, hoàn toàn tách biệt với dữ liệu của bạn!
-5. Về **5 file giáo trình PDF**: Bạn và bạn bè có thể bấm nút **"📂 Chọn PDF từ máy"** ngay trong tab **Giáo trình PDF** để mở trực tiếp file PDF trên máy của mỗi người song song với bài học mà không tốn dung lượng upload lên server.
+## Phần 3: Khi muốn chỉnh sửa hoặc thêm tính năng mới sau này
+
+Bạn hoàn toàn có thể yêu cầu thêm tính năng hoặc chỉnh sửa giao diện bất cứ lúc nào:
+1. Code trong `C:\tiengtrung` được chỉnh sửa và kiểm thử trên máy.
+2. Chạy `git push` để đẩy bản cập nhật lên GitHub.
+3. Render tự động build lại và cập nhật trang web trong ~2 phút — **toàn bộ tài khoản và dữ liệu học trên Turso được giữ nguyên 100%**.

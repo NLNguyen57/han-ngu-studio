@@ -46,7 +46,7 @@ function stripPunctuationZh(text) {
   return normalizeZh(text).replace(/[，。？！、；：“”‘’（）]/g, '');
 }
 
-function generateGrammarQuiz(db, userId, options = {}) {
+async function generateGrammarQuiz(db, userId, options = {}) {
   const uid = Number(userId);
   const hskLevel = Number(options.hsk_level || 0);
   const grammarIds = Array.isArray(options.grammar_ids) ? options.grammar_ids.map(Number).filter(Boolean) : [];
@@ -58,18 +58,18 @@ function generateGrammarQuiz(db, userId, options = {}) {
   let rows = [];
   if (grammarIds.length > 0) {
     const placeholders = grammarIds.map(() => '?').join(',');
-    rows = db.prepare(`SELECT * FROM user_grammar WHERE user_id = ? AND id IN (${placeholders})`).all(uid, ...grammarIds);
+    rows = await db.all(`SELECT * FROM user_grammar WHERE user_id = ? AND id IN (${placeholders})`, [uid, ...grammarIds]);
   } else if (hskLevel > 0) {
-    rows = db.prepare('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY id DESC').all(uid, hskLevel);
+    rows = await db.all('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY id DESC', [uid, hskLevel]);
   } else {
-    rows = db.prepare('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY mastery_score ASC, id DESC').all(uid);
+    rows = await db.all('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY mastery_score ASC, id DESC', [uid]);
   }
 
   if (rows.length === 0) {
     return { questions: [], error: 'Chưa có cấu trúc ngữ pháp nào phù hợp để tạo bài tập.' };
   }
 
-  const allGrammarPool = db.prepare('SELECT pattern, title, examples_json FROM curriculum_grammar').all();
+  const allGrammarPool = await db.all('SELECT pattern, title, examples_json FROM curriculum_grammar');
   const distractorTargets = new Set();
   const allExamplesPool = [];
 
@@ -213,20 +213,11 @@ function charOverlapRatio(a, b) {
   return dp[s1.length][s2.length] / Math.max(s1.length, s2.length);
 }
 
-function gradeGrammarQuiz(db, userId, answers = [], hskFilter = 'all') {
+async function gradeGrammarQuiz(db, userId, answers = [], hskFilter = 'all') {
   const uid = Number(userId);
   const nowIso = new Date().toISOString();
   const details = [];
   let correctCount = 0;
-
-  const updateGrammarStmt = db.prepare(`
-    UPDATE user_grammar
-    SET practice_count = practice_count + 1,
-        mastery_score = ?,
-        last_practiced_at = ?
-    WHERE id = ? AND user_id = ?
-  `);
-  const getGrammarStmt = db.prepare('SELECT id, mastery_score, practice_count FROM user_grammar WHERE id = ? AND user_id = ?');
 
   const grammarDeltas = new Map();
 
@@ -273,26 +264,32 @@ function gradeGrammarQuiz(db, userId, answers = [], hskFilter = 'all') {
     }
   }
 
-  db.exec('BEGIN');
-  try {
-    for (const [gid, st] of grammarDeltas.entries()) {
-      const row = getGrammarStmt.get(gid, uid);
-      if (!row) continue;
-      const delta = st.ok * 15 - (st.total - st.ok) * 5;
-      const nextMastery = Math.max(0, Math.min(100, Number(row.mastery_score || 0) + delta));
-      updateGrammarStmt.run(nextMastery, nowIso, gid, uid);
-    }
+  const userGrammarRows = await db.all('SELECT id, mastery_score FROM user_grammar WHERE user_id = ?', [uid]);
+  const grammarMap = new Map(userGrammarRows.map((r) => [r.id, r]));
 
-    db.prepare(`
-      INSERT INTO grammar_attempts (user_id, total_questions, correct_count, hsk_filter, details_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(uid, answers.length, correctCount, String(hskFilter || 'all'), JSON.stringify(details), nowIso);
-
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+  const stmts = [];
+  for (const [gid, st] of grammarDeltas.entries()) {
+    const row = grammarMap.get(gid);
+    if (!row) continue;
+    const delta = st.ok * 15 - (st.total - st.ok) * 5;
+    const nextMastery = Math.max(0, Math.min(100, Number(row.mastery_score || 0) + delta));
+    stmts.push({
+      sql: `UPDATE user_grammar
+            SET practice_count = practice_count + 1,
+                mastery_score = ?,
+                last_practiced_at = ?
+            WHERE id = ? AND user_id = ?`,
+      params: [nextMastery, nowIso, gid, uid],
+    });
   }
+
+  stmts.push({
+    sql: `INSERT INTO grammar_attempts (user_id, total_questions, correct_count, hsk_filter, details_json, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+    params: [uid, answers.length, correctCount, String(hskFilter || 'all'), JSON.stringify(details), nowIso],
+  });
+
+  await db.batch(stmts, { transactional: true });
 
   return {
     total_questions: answers.length,

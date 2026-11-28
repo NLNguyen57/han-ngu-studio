@@ -9,7 +9,10 @@ services:
         value: "0.0.0.0"
       - key: DISABLE_AUTO_IMPORT
         value: "1"
-      # Mặc định lưu ở /app/data (tạm thời trên gói Free).
-      # Nếu nâng cấp lên gói có Persistent Disk gắn tại /data, đổi giá trị dưới thành /data để giữ dữ liệu vĩnh viễn khi restart:
       - key: DATA_DIR
         value: "/app/data"
+      # Dán thông tin Turso Cloud (miễn phí 100%) trên Dashboard Render để lưu dữ liệu vĩnh viễn:
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

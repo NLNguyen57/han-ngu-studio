@@ -85,36 +85,37 @@ function clearSessionCookie(req, res) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function createSession(db, userId) {
+async function createSession(db, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_TTL_DAYS * 86400 * 1000);
-  db.prepare(`
-    INSERT INTO sessions (token, user_id, created_at, expires_at)
-    VALUES (?, ?, ?, ?)
-  `).run(token, userId, now.toISOString(), expires.toISOString());
+  await db.run(
+    'INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)',
+    [token, Number(userId), now.toISOString(), expires.toISOString()]
+  );
   return token;
 }
 
-function deleteSession(db, token) {
+async function deleteSession(db, token) {
   if (!token) return;
-  db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+  await db.run('DELETE FROM sessions WHERE token = ?', [token]);
 }
 
-function getAuthenticatedUser(db, req) {
+async function getAuthenticatedUser(db, req) {
   const token = extractToken(req);
   if (!token) return null;
 
-  const row = db.prepare(`
-    SELECT u.id, u.username, u.display_name, u.role, u.created_at, s.expires_at
-    FROM sessions s
-    INNER JOIN users u ON u.id = s.user_id
-    WHERE s.token = ?
-  `).get(token);
+  const row = await db.get(
+    `SELECT u.id, u.username, u.display_name, u.role, u.created_at, s.expires_at
+     FROM sessions s
+     INNER JOIN users u ON u.id = s.user_id
+     WHERE s.token = ?`,
+    [token]
+  );
 
   if (!row) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    await db.run('DELETE FROM sessions WHERE token = ?', [token]);
     return null;
   }
 
@@ -127,7 +128,7 @@ function getAuthenticatedUser(db, req) {
   };
 }
 
-function registerUser(db, { username, display_name, password }) {
+async function registerUser(db, { username, display_name, password }) {
   const normUser = String(username || '').trim().toLowerCase();
   const cleanDisplay = String(display_name || '').trim() || normUser;
   const pwd = String(password || '');
@@ -142,23 +143,23 @@ function registerUser(db, { username, display_name, password }) {
     throw new Error('Tên hiển thị tối đa 50 ký tự.');
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(normUser);
+  const existing = await db.get('SELECT id FROM users WHERE username = ?', [normUser]);
   if (existing) {
     throw new Error('Tên đăng nhập này đã được sử dụng.');
   }
 
-  const totalUsers = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-  const role = totalUsers === 0 ? 'admin' : 'member';
+  const countRow = await db.get('SELECT COUNT(*) AS c FROM users');
+  const role = Number(countRow?.c || 0) === 0 ? 'admin' : 'member';
   const pwdHash = hashPassword(pwd);
   const nowIso = new Date().toISOString();
 
-  const info = db.prepare(`
-    INSERT INTO users (username, display_name, password_hash, role, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(normUser, cleanDisplay, pwdHash, role, nowIso);
+  const info = await db.run(
+    'INSERT INTO users (username, display_name, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)',
+    [normUser, cleanDisplay, pwdHash, role, nowIso]
+  );
 
   const userId = Number(info.lastInsertRowid);
-  seedStarterForUser(db, userId);
+  await seedStarterForUser(db, userId);
 
   return {
     id: userId,
@@ -169,14 +170,14 @@ function registerUser(db, { username, display_name, password }) {
   };
 }
 
-function loginUser(db, { username, password }) {
+async function loginUser(db, { username, password }) {
   const normUser = String(username || '').trim().toLowerCase();
   const pwd = String(password || '');
   if (!normUser || !pwd) {
     throw new Error('Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.');
   }
 
-  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(normUser);
+  const row = await db.get('SELECT * FROM users WHERE username = ?', [normUser]);
   if (!row || !verifyPassword(pwd, row.password_hash)) {
     throw new Error('Sai tên đăng nhập hoặc mật khẩu.');
   }
@@ -190,20 +191,20 @@ function loginUser(db, { username, password }) {
   };
 }
 
-function changePassword(db, userId, currentPassword, newPassword) {
+async function changePassword(db, userId, currentPassword, newPassword) {
   const pwdOld = String(currentPassword || '');
   const pwdNew = String(newPassword || '');
   if (pwdNew.length < 6) {
     throw new Error('Mật khẩu mới phải có ít nhất 6 ký tự.');
   }
 
-  const row = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(userId);
+  const row = await db.get('SELECT id, password_hash FROM users WHERE id = ?', [Number(userId)]);
   if (!row || !verifyPassword(pwdOld, row.password_hash)) {
     throw new Error('Mật khẩu hiện tại không đúng.');
   }
 
   const nextHash = hashPassword(pwdNew);
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(nextHash, userId);
+  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [nextHash, Number(userId)]);
   return true;
 }
 

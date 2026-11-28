@@ -190,23 +190,23 @@ async function generateReading(db, userId, options = {}) {
     ? ' ORDER BY due_at ASC, repetitions ASC, id DESC LIMIT ?'
     : ' ORDER BY RANDOM() LIMIT ?';
   params.push(vocabLimit);
-  let vocabList = db.prepare(vocabSql).all(...params);
+  let vocabList = await db.all(vocabSql, params);
 
   if (vocabList.length === 0) {
-    vocabList = db.prepare('SELECT * FROM user_vocab WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(uid, vocabLimit);
+    vocabList = await db.all('SELECT * FROM user_vocab WHERE user_id = ? ORDER BY id DESC LIMIT ?', [uid, vocabLimit]);
   }
   if (vocabList.length === 0) {
-    vocabList = db.prepare('SELECT * FROM curriculum_vocab WHERE hsk_level = 1 LIMIT ?').all(vocabLimit);
+    vocabList = await db.all('SELECT * FROM curriculum_vocab WHERE hsk_level = 1 LIMIT ?', [vocabLimit]);
   }
 
   let grammarList = hskLevel > 0
-    ? db.prepare('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY RANDOM() LIMIT ?').all(uid, hskLevel, grammarLimit)
-    : db.prepare('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY RANDOM() LIMIT ?').all(uid, grammarLimit);
+    ? await db.all('SELECT * FROM user_grammar WHERE user_id = ? AND hsk_level = ? ORDER BY RANDOM() LIMIT ?', [uid, hskLevel, grammarLimit])
+    : await db.all('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY RANDOM() LIMIT ?', [uid, grammarLimit]);
   if (grammarList.length === 0) {
-    grammarList = db.prepare('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY id DESC LIMIT ?').all(uid, grammarLimit);
+    grammarList = await db.all('SELECT * FROM user_grammar WHERE user_id = ? ORDER BY id DESC LIMIT ?', [uid, grammarLimit]);
   }
 
-  const settings = getUserSettings(db, uid);
+  const settings = await getUserSettings(db, uid);
   let generated = null;
 
   if (useAI && settings.ai_api_key) {
@@ -313,26 +313,27 @@ async function generateReading(db, userId, options = {}) {
   }
 
   const nowIso = new Date().toISOString();
-  const info = db.prepare(`
-    INSERT INTO readings
-    (user_id, title, topic, hsk_level, length_mode, content_zh, pinyin_text, translation_vi, used_vocab_json, used_grammar_json, questions_json, completed, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `).run(
-    uid,
-    generated.title,
-    topic,
-    hskLevel,
-    lengthMode,
-    generated.content_zh,
-    generated.pinyin_text || '',
-    generated.translation_vi || '',
-    JSON.stringify(usedVocab),
-    JSON.stringify(usedGrammar),
-    JSON.stringify(generated.questions || []),
-    nowIso
+  const info = await db.run(
+    `INSERT INTO readings
+     (user_id, title, topic, hsk_level, length_mode, content_zh, pinyin_text, translation_vi, used_vocab_json, used_grammar_json, questions_json, completed, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+    [
+      uid,
+      generated.title,
+      topic,
+      hskLevel,
+      lengthMode,
+      generated.content_zh,
+      generated.pinyin_text || '',
+      generated.translation_vi || '',
+      JSON.stringify(usedVocab),
+      JSON.stringify(usedGrammar),
+      JSON.stringify(generated.questions || []),
+      nowIso,
+    ]
   );
 
-  return db.prepare('SELECT * FROM readings WHERE id = ?').get(info.lastInsertRowid);
+  return await db.get('SELECT * FROM readings WHERE id = ?', [info.lastInsertRowid]);
 }
 
 module.exports = {

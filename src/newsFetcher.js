@@ -63,8 +63,8 @@ async function fetchFullParagraphs(url) {
   }
 }
 
-function extractKeyVocabFromText(db, text) {
-  const rows = db.prepare('SELECT hanzi, pinyin, meaning_vi, hsk_level FROM curriculum_vocab').all();
+async function extractKeyVocabFromText(db, text) {
+  const rows = await db.all('SELECT hanzi, pinyin, meaning_vi, hsk_level FROM curriculum_vocab');
   const found = [];
   const seen = new Set();
   for (const r of rows) {
@@ -82,11 +82,13 @@ function extractKeyVocabFromText(db, text) {
   return found;
 }
 
-function getNewsStatus(db) {
-  const settings = getAllSettings(db);
+async function getNewsStatus(db) {
+  const [settings, latestRow] = await Promise.all([
+    getAllSettings(db),
+    db.get('SELECT MAX(fetched_at) AS latest FROM news_articles'),
+  ]);
   const intervalDays = Math.max(1, Number(settings.news_interval_days || 3));
   const lastFetchSetting = settings.last_news_fetch_at;
-  const latestRow = db.prepare('SELECT MAX(fetched_at) AS latest FROM news_articles').get();
   const referenceIso = lastFetchSetting || latestRow?.latest || '';
 
   if (!referenceIso) {
@@ -112,16 +114,16 @@ function getNewsStatus(db) {
   };
 }
 
-function shouldAutoFetch(db) {
-  return getNewsStatus(db).due_now;
+async function shouldAutoFetch(db) {
+  const st = await getNewsStatus(db);
+  return st.due_now;
 }
 
 async function fetchOnlineChineseArticle(db, { force = false } = {}) {
-  if (!force && !shouldAutoFetch(db)) {
+  if (!force && !(await shouldAutoFetch(db))) {
     return { ok: true, skipped: true, reason: 'Chưa đến chu kỳ 3 ngày tiếp theo.' };
   }
 
-  const existsStmt = db.prepare('SELECT id FROM news_articles WHERE source_url = ?');
   let lastError = 'Không thể kết nối tới các nguồn RSS tiếng Trung.';
 
   for (const src of RSS_SOURCES) {
@@ -142,7 +144,8 @@ async function fetchOnlineChineseArticle(db, { force = false } = {}) {
       const items = parseRssItems(xml);
 
       for (const item of items) {
-        if (existsStmt.get(item.link)) continue;
+        const exists = await db.get('SELECT id FROM news_articles WHERE source_url = ?', [item.link]);
+        if (exists) continue;
 
         let contentZh = item.desc;
         if (contentZh.length < 150) {
@@ -155,7 +158,7 @@ async function fetchOnlineChineseArticle(db, { force = false } = {}) {
           contentZh = `${item.title}。\n\n${contentZh || item.title}`;
         }
 
-        const keyVocab = extractKeyVocabFromText(db, contentZh);
+        const keyVocab = await extractKeyVocabFromText(db, contentZh);
         const avgHsk = keyVocab.length > 0
           ? Math.round(keyVocab.reduce((a, b) => a + (b.hsk_level || 4), 0) / keyVocab.length)
           : 4;
@@ -167,24 +170,25 @@ async function fetchOnlineChineseArticle(db, { force = false } = {}) {
           if (!Number.isNaN(parsedDate.getTime())) pubIso = parsedDate.toISOString();
         }
 
-        const insertInfo = db.prepare(`
-          INSERT INTO news_articles
-          (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
-        `).run(
-          item.title,
-          src.name,
-          item.link,
-          pubIso,
-          nowIso,
-          contentZh,
-          `Bài báo cập nhật trực tuyến từ ${src.name}. Nhấn vào bất kỳ từ tiếng Trung nào để xem nghĩa HSK hoặc đẩy thẳng vào kho ôn tập SRS.`,
-          avgHsk,
-          JSON.stringify(keyVocab)
+        const insertInfo = await db.run(
+          `INSERT INTO news_articles
+           (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+          [
+            item.title,
+            src.name,
+            item.link,
+            pubIso,
+            nowIso,
+            contentZh,
+            `Bài báo cập nhật trực tuyến từ ${src.name}. Nhấn vào bất kỳ từ tiếng Trung nào để xem nghĩa HSK hoặc đẩy thẳng vào kho ôn tập SRS.`,
+            avgHsk,
+            JSON.stringify(keyVocab),
+          ]
         );
 
-        setSetting(db, 'last_news_fetch_at', nowIso);
-        const saved = db.prepare('SELECT * FROM news_articles WHERE id = ?').get(insertInfo.lastInsertRowid);
+        await setSetting(db, 'last_news_fetch_at', nowIso);
+        const saved = await db.get('SELECT * FROM news_articles WHERE id = ?', [insertInfo.lastInsertRowid]);
         return { ok: true, article: saved };
       }
     } catch (err) {
@@ -199,10 +203,12 @@ async function fetchOnlineChineseArticle(db, { force = false } = {}) {
   };
 }
 
-function annotateChineseText(db, userId, text) {
+async function annotateChineseText(db, userId, text) {
   const uid = Number(userId);
-  const userRows = db.prepare('SELECT hanzi, pinyin, meaning_vi, hsk_level, status FROM user_vocab WHERE user_id = ?').all(uid);
-  const currRows = db.prepare('SELECT hanzi, pinyin, meaning_vi, hsk_level FROM curriculum_vocab').all();
+  const [userRows, currRows] = await Promise.all([
+    db.all('SELECT hanzi, pinyin, meaning_vi, hsk_level, status FROM user_vocab WHERE user_id = ?', [uid]),
+    db.all('SELECT hanzi, pinyin, meaning_vi, hsk_level FROM curriculum_vocab'),
+  ]);
 
   const dict = new Map();
   let maxLen = 1;

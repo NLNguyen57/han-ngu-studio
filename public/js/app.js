@@ -17,6 +17,7 @@ import { renderReading } from './views/reading.js';
 import { renderPronunciation } from './views/pronunciation.js';
 import { renderNews } from './views/news.js';
 import { renderTextbooks } from './views/textbooks.js';
+import { renderAdmin } from './views/admin.js';
 
 const ROUTES = {
   dashboard: { title: 'Tổng quan học tập', sub: 'Theo dõi tiến độ tiếng Trung toàn diện mỗi ngày', cat: 'general', render: renderDashboard },
@@ -28,6 +29,7 @@ const ROUTES = {
   pronunciation: { title: 'Phòng thu âm & Luyện phát âm', sub: 'Thu âm giọng đọc, xem sóng âm và đối chiếu giọng chuẩn', cat: 'pronunciation', render: renderPronunciation },
   news: { title: 'Báo tiếng Trung (Cập nhật mỗi 3 ngày)', sub: 'Đọc báo thực tế và click đẩy thẳng từ mới vào kho SRS', cat: 'news', render: renderNews },
   textbooks: { title: 'Giáo trình chuẩn HSK 1–4B (PDF)', sub: 'Đọc trực tiếp giáo trình PDF kết hợp đẩy bài nhanh', cat: 'textbooks', render: renderTextbooks },
+  admin: { title: 'Bảng điều khiển Quản trị', sub: 'Kiểm soát lượng ra vào, duyệt thành viên, thiết bị và chống spam', cat: 'general', render: renderAdmin },
 };
 
 export const BOOK_LEVELS = [
@@ -45,6 +47,7 @@ export function bookLabel(level) {
 export let currentRoute = 'dashboard';
 export let currentUser = null;
 let currentCleanup = null;
+let authMeta = { hasUsers: true, registrationMode: 'open' };
 
 export function escapeHtml(str) {
   return String(str ?? '')
@@ -219,8 +222,26 @@ export async function refreshDueBadge() {
   } catch (_) {}
 }
 
+export async function refreshAdminPendingBadge() {
+  const badge = document.getElementById('nav-admin-pending');
+  if (!badge) return;
+  if (!currentUser || currentUser.role !== 'admin') {
+    badge.classList.add('hidden');
+    return;
+  }
+  try {
+    const data = await api('/api/admin/overview');
+    const pending = Number(data?.summary?.pending_users || 0);
+    badge.textContent = String(pending);
+    badge.classList.toggle('hidden', pending <= 0);
+  } catch (_) {}
+}
+
 export async function navigate(route, params = {}) {
   if (!currentUser) return;
+  if (route === 'admin' && currentUser.role !== 'admin') {
+    route = 'dashboard';
+  }
   const def = ROUTES[route] || ROUTES.dashboard;
   currentRoute = ROUTES[route] ? route : 'dashboard';
 
@@ -399,7 +420,7 @@ function renderUserProfileCard(user) {
     }
     closeModal();
     toast('Đã đăng xuất.');
-    showAuthScreen(true);
+    showAuthScreen({ refresh: true });
   };
 }
 
@@ -412,10 +433,17 @@ function handleUnauthorized() {
     currentCleanup = null;
   }
   closeModal();
-  showAuthScreen(true);
+  showAuthScreen({ refresh: true });
 }
 
-function showAuthScreen(hasUsers = true) {
+async function showAuthScreen({
+  hasUsers = authMeta.hasUsers,
+  registrationMode = authMeta.registrationMode,
+  refresh = false,
+} = {}) {
+  const adminBtn = document.getElementById('nav-admin-btn');
+  if (adminBtn) adminBtn.classList.add('hidden');
+
   const authEl = document.getElementById('auth-screen');
   const appEl = document.getElementById('app-shell');
   appEl.classList.add('hidden');
@@ -423,16 +451,39 @@ function showAuthScreen(hasUsers = true) {
 
   renderAuthView(authEl, {
     hasUsers,
+    registrationMode,
     onAuthenticated: (user) => enterAuthenticatedApp(user),
   });
+
+  if (refresh) {
+    try {
+      const me = await api('/api/auth/me');
+      authMeta = {
+        hasUsers: Boolean(me.has_users),
+        registrationMode: me.registration_mode || 'open',
+      };
+      if (!me.authenticated) {
+        renderAuthView(authEl, {
+          hasUsers: authMeta.hasUsers,
+          registrationMode: authMeta.registrationMode,
+          onAuthenticated: (user) => enterAuthenticatedApp(user),
+        });
+      }
+    } catch (_) {}
+  }
 }
 
 function enterAuthenticatedApp(user) {
   currentUser = user;
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
+  const adminBtn = document.getElementById('nav-admin-btn');
+  if (adminBtn) adminBtn.classList.toggle('hidden', user.role !== 'admin');
   renderUserProfileCard(user);
   startStudyTimer();
+  if (user.role === 'admin') {
+    refreshAdminPendingBadge();
+  }
   navigate('dashboard');
 }
 
@@ -455,13 +506,20 @@ async function bootstrap() {
 
   try {
     const me = await api('/api/auth/me');
+    authMeta = {
+      hasUsers: Boolean(me.has_users),
+      registrationMode: me.registration_mode || 'open',
+    };
     if (me.authenticated && me.user) {
       enterAuthenticatedApp(me.user);
     } else {
-      showAuthScreen(me.has_users);
+      showAuthScreen({
+        hasUsers: authMeta.hasUsers,
+        registrationMode: authMeta.registrationMode,
+      });
     }
   } catch (err) {
-    showAuthScreen(true);
+    showAuthScreen({ hasUsers: true, registrationMode: 'open' });
     toast('Không kết nối được máy chủ: ' + err.message, 'error');
   }
 }

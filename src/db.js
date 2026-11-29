@@ -31,6 +31,11 @@ const DEFAULT_SETTINGS = {
   ai_api_url: '',
   ai_api_key: '',
   ai_model: '',
+  registration_mode: 'open',
+  max_sessions_per_user: '2',
+  rate_limit_enabled: '1',
+  rate_limit_api_per_min: '120',
+  rate_limit_auth_per_15m: '15',
 };
 
 const DEFAULT_USER_SETTINGS = {
@@ -61,12 +66,23 @@ async function initSchema(db) {
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member',
+      status TEXT NOT NULL DEFAULT 'active',
+      locked_reason TEXT DEFAULT '',
+      last_login_at TEXT DEFAULT '',
+      last_active_at TEXT DEFAULT '',
+      last_ip TEXT DEFAULT '',
+      last_user_agent TEXT DEFAULT '',
+      invited_by_code TEXT DEFAULT '',
       created_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL,
+      ip_address TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      device_label TEXT DEFAULT '',
       created_at TEXT NOT NULL,
+      last_seen_at TEXT DEFAULT '',
       expires_at TEXT NOT NULL
     )`,
     `CREATE TABLE IF NOT EXISTS user_settings (
@@ -274,6 +290,38 @@ async function initSchema(db) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS invite_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      note TEXT DEFAULT '',
+      max_uses INTEGER NOT NULL DEFAULT 1,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER,
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS access_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      user_id INTEGER,
+      username TEXT DEFAULT '',
+      ip_address TEXT DEFAULT '',
+      user_agent TEXT DEFAULT '',
+      device_label TEXT DEFAULT '',
+      path TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ok',
+      detail TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS daily_traffic (
+      date_key TEXT PRIMARY KEY,
+      page_views INTEGER NOT NULL DEFAULT 0,
+      api_requests INTEGER NOT NULL DEFAULT 0,
+      unique_ips_json TEXT NOT NULL DEFAULT '[]',
+      login_count INTEGER NOT NULL DEFAULT 0,
+      rate_limited_count INTEGER NOT NULL DEFAULT 0
+    )`,
   ]);
 }
 
@@ -346,6 +394,35 @@ async function migrateSchema(db) {
     await db.run("ALTER TABLE recordings ADD COLUMN audio_data TEXT DEFAULT ''");
   }
 
+  const userCols = await getColumnNames(db, 'users');
+  const userColDefs = [
+    ['status', "TEXT NOT NULL DEFAULT 'active'"],
+    ['locked_reason', "TEXT DEFAULT ''"],
+    ['last_login_at', "TEXT DEFAULT ''"],
+    ['last_active_at', "TEXT DEFAULT ''"],
+    ['last_ip', "TEXT DEFAULT ''"],
+    ['last_user_agent', "TEXT DEFAULT ''"],
+    ['invited_by_code', "TEXT DEFAULT ''"],
+  ];
+  for (const [col, def] of userColDefs) {
+    if (!userCols.includes(col)) {
+      await db.run(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  const sessionCols = await getColumnNames(db, 'sessions');
+  const sessionColDefs = [
+    ['ip_address', "TEXT DEFAULT ''"],
+    ['user_agent', "TEXT DEFAULT ''"],
+    ['device_label', "TEXT DEFAULT ''"],
+    ['last_seen_at', "TEXT DEFAULT ''"],
+  ];
+  for (const [col, def] of sessionColDefs) {
+    if (!sessionCols.includes(col)) {
+      await db.run(`ALTER TABLE sessions ADD COLUMN ${col} ${def}`);
+    }
+  }
+
   await db.execStatements([
     'CREATE INDEX IF NOT EXISTS idx_user_vocab_uid ON user_vocab(user_id)',
     'CREATE INDEX IF NOT EXISTS idx_user_vocab_due ON user_vocab(user_id, due_at)',
@@ -355,6 +432,10 @@ async function migrateSchema(db) {
     'CREATE INDEX IF NOT EXISTS idx_dictation_attempts_uid ON dictation_attempts(user_id)',
     'CREATE INDEX IF NOT EXISTS idx_user_video_dictation_uid ON user_video_dictation(user_id)',
     'CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_access_logs_created ON access_logs(created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_access_logs_user ON access_logs(user_id, created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_access_logs_event ON access_logs(event_type, created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_invite_codes_code ON invite_codes(code)',
   ]);
 }
 

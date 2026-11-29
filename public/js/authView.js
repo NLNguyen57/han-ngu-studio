@@ -1,10 +1,14 @@
 import { api, escapeHtml, toast } from './app.js';
 
-export function renderAuthView(container, { hasUsers = true, onAuthenticated }) {
+export function renderAuthView(container, { hasUsers = true, registrationMode = 'open', onAuthenticated }) {
   let mode = hasUsers ? 'login' : 'register';
   let errorMsg = '';
+  let noticeMsg = '';
 
   function render() {
+    const effectiveMode = !hasUsers ? 'open' : registrationMode;
+    const isClosed = mode === 'register' && hasUsers && effectiveMode === 'closed';
+
     container.innerHTML = `
       <div class="auth-card">
         <div class="auth-brand">
@@ -26,6 +30,7 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
           <button type="button" class="tab-btn ${mode === 'register' ? 'active' : ''}" data-mode="register">✨ Tạo tài khoản mới</button>
         </div>
 
+        ${noticeMsg ? `<div class="auth-notice">${escapeHtml(noticeMsg)}</div>` : ''}
         ${errorMsg ? `<div class="auth-error">${escapeHtml(errorMsg)}</div>` : ''}
 
         ${mode === 'login' ? `
@@ -41,24 +46,39 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
             <button type="submit" class="btn btn-primary btn-lg w-full mt-2" id="auth-submit-btn">Đăng nhập vào học</button>
           </form>
         ` : `
+          ${hasUsers && effectiveMode === 'closed' ? `
+            <div class="auth-error">🔒 Hệ thống hiện đang tạm đóng đăng ký tài khoản mới. Vui lòng liên hệ Quản trị viên để được cấp tài khoản.</div>
+          ` : ''}
+          ${hasUsers && effectiveMode === 'approval' ? `
+            <div class="auth-notice">⏳ Chế độ kiểm duyệt đang bật: Tài khoản sau khi đăng ký sẽ chờ Quản trị viên duyệt trước khi đăng nhập.</div>
+          ` : ''}
+          ${hasUsers && effectiveMode === 'invite' ? `
+            <div class="auth-notice">🎟️ Hệ thống yêu cầu <strong>Mã mời (Invite Code)</strong> từ Quản trị viên để tạo tài khoản mới.</div>
+          ` : ''}
           <form id="auth-register-form" class="grid" style="gap:12px">
+            ${hasUsers && effectiveMode === 'invite' ? `
+              <div>
+                <label class="label">Mã mời (Invite Code) *</label>
+                <input class="input" name="invite_code" required placeholder="VD: HNS-ABCD-1234" style="text-transform:uppercase" />
+              </div>
+            ` : ''}
             <div>
               <label class="label">Tên hiển thị</label>
-              <input class="input" name="display_name" required maxlength="50" placeholder="VD: Minh Anh" />
+              <input class="input" name="display_name" required maxlength="50" placeholder="VD: Minh Anh" ${isClosed ? 'disabled' : ''} />
             </div>
             <div>
               <label class="label">Tên đăng nhập (dùng để đăng nhập)</label>
-              <input class="input" name="username" required autocomplete="username" placeholder="3–32 ký tự chữ thường, số, ., _, -" />
+              <input class="input" name="username" required autocomplete="username" placeholder="3–32 ký tự chữ thường, số, ., _, -" ${isClosed ? 'disabled' : ''} />
             </div>
             <div>
               <label class="label">Mật khẩu (tối thiểu 6 ký tự)</label>
-              <input class="input" type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="Ít nhất 6 ký tự" />
+              <input class="input" type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="Ít nhất 6 ký tự" ${isClosed ? 'disabled' : ''} />
             </div>
             <div>
               <label class="label">Nhập lại mật khẩu</label>
-              <input class="input" type="password" name="confirm_password" required minlength="6" autocomplete="new-password" placeholder="Xác nhận mật khẩu" />
+              <input class="input" type="password" name="confirm_password" required minlength="6" autocomplete="new-password" placeholder="Xác nhận mật khẩu" ${isClosed ? 'disabled' : ''} />
             </div>
-            <button type="submit" class="btn btn-primary btn-lg w-full mt-2" id="auth-submit-btn">Tạo tài khoản &amp; Bắt đầu học</button>
+            <button type="submit" class="btn btn-primary btn-lg w-full mt-2" id="auth-submit-btn" ${isClosed ? 'disabled' : ''}>Tạo tài khoản &amp; Bắt đầu học</button>
           </form>
         `}
 
@@ -72,6 +92,7 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
       btn.onclick = () => {
         mode = btn.dataset.mode;
         errorMsg = '';
+        noticeMsg = '';
         render();
       };
     });
@@ -83,6 +104,7 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
         const btn = container.querySelector('#auth-submit-btn');
         btn.disabled = true;
         errorMsg = '';
+        noticeMsg = '';
         try {
           const payload = Object.fromEntries(new FormData(loginForm).entries());
           const res = await api('/api/auth/login', { method: 'POST', body: payload });
@@ -108,6 +130,7 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
         const btn = container.querySelector('#auth-submit-btn');
         btn.disabled = true;
         errorMsg = '';
+        noticeMsg = '';
         try {
           const res = await api('/api/auth/register', {
             method: 'POST',
@@ -115,8 +138,15 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
               username: fd.username,
               display_name: fd.display_name,
               password: fd.password,
+              invite_code: (fd.invite_code || '').trim(),
             },
           });
+          if (res.pending) {
+            noticeMsg = res.message || 'Đăng ký thành công! Vui lòng chờ Quản trị viên duyệt tài khoản.';
+            mode = 'login';
+            render();
+            return;
+          }
           toast(`Đã tạo tài khoản ${res.user.display_name}!`, 'success');
           onAuthenticated(res.user);
         } catch (err) {

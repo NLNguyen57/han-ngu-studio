@@ -23,7 +23,22 @@ const {
   registerUser,
   loginUser,
   changePassword,
+  forceLogoutUser,
+  adminResetPassword,
 } = require('./src/auth');
+const {
+  getClientIp,
+  getSecuritySettings,
+  invalidateSecuritySettingsCache,
+  checkRateLimit,
+  shouldLogRateLimit,
+  getRateLimiterStats,
+  resetRateLimiter,
+  logAccessEvent,
+  recordTrafficHit,
+  flushTraffic,
+  startTrafficFlusher,
+} = require('./src/accessControl');
 const { calculateSM2, previewIntervals } = require('./src/srs');
 const { generateGrammarQuiz, gradeGrammarQuiz } = require('./src/grammarEngine');
 const { generateReading } = require('./src/readingEngine');
@@ -465,10 +480,502 @@ async function buildDashboardData(db, userId) {
   };
 }
 
+async function handleAdminApi(req, res, db, urlObj, method, adminUser) {
+  if (adminUser.role !== 'admin') {
+    return sendJson(res, 403, { error: 'Chỉ Quản trị viên mới có quyền truy cập.' });
+  }
+
+  const pathname = urlObj.pathname;
+
+  if (pathname === '/api/admin/overview' && method === 'GET') {
+    await flushTraffic(db);
+
+    const nowMs = Date.now();
+    const todayKey = getLocalDateKey();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startOfTodayIso = startOfToday.toISOString();
+    const d7Iso = new Date(nowMs - 7 * 86400 * 1000).toISOString();
+    const d30Iso = new Date(nowMs - 30 * 86400 * 1000).toISOString();
+    const cutoff15mIso = new Date(nowMs - 15 * 60 * 1000).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const d7Date = new Date();
+    d7Date.setDate(d7Date.getDate() - 6);
+    const d7Key = getLocalDateKey(d7Date);
+
+    const d30Date = new Date();
+    d30Date.setDate(d30Date.getDate() - 29);
+    const d30Key = getLocalDateKey(d30Date);
+
+    const [users, sessions, todayStudyRows, study7dRow, study30dRow, trafficRows, sec] = await Promise.all([
+      db.all('SELECT id, username, display_name, role, status, last_login_at, last_active_at, last_ip, created_at FROM users'),
+      db.all('SELECT user_id, last_seen_at FROM sessions WHERE expires_at > ?', [nowIso]),
+      db.all('SELECT user_id, COALESCE(SUM(duration_seconds), 0) AS sec FROM study_sessions WHERE date_key = ? GROUP BY user_id', [todayKey]),
+      db.get('SELECT COALESCE(SUM(duration_seconds), 0) AS sec FROM study_sessions WHERE date_key >= ?', [d7Key]),
+      db.get('SELECT COALESCE(SUM(duration_seconds), 0) AS sec FROM study_sessions WHERE date_key >= ?', [d30Key]),
+      db.all('SELECT * FROM daily_traffic WHERE date_key >= ? ORDER BY date_key ASC', [d30Key]),
+      getSecuritySettings(db, true),
+    ]);
+
+    const sessCountByUser = new Map();
+    const sessOnlineUsers = new Set();
+    for (const s of sessions) {
+      sessCountByUser.set(s.user_id, (sessCountByUser.get(s.user_id) || 0) + 1);
+      if (s.last_seen_at && s.last_seen_at >= cutoff15mIso) {
+        sessOnlineUsers.add(s.user_id);
+      }
+    }
+
+    const studyTodayMap = new Map(todayStudyRows.map((r) => [r.user_id, Number(r.sec || 0)]));
+    let activeUsers = 0;
+    let pendingUsers = 0;
+    let lockedUsers = 0;
+    let newToday = 0;
+    let new7d = 0;
+    let new30d = 0;
+    let onlineNow = 0;
+    let studySecondsToday = 0;
+    let studyingTodayCount = 0;
+    const activeTodayUsers = [];
+
+    for (const u of users) {
+      if (u.status === 'active') activeUsers += 1;
+      else if (u.status === 'pending') pendingUsers += 1;
+      else if (u.status === 'locked') lockedUsers += 1;
+
+      if (u.created_at >= startOfTodayIso) newToday += 1;
+      if (u.created_at >= d7Iso) new7d += 1;
+      if (u.created_at >= d30Iso) new30d += 1;
+
+      const isOnline = Boolean((u.last_active_at && u.last_active_at >= cutoff15mIso) || sessOnlineUsers.has(u.id));
+      if (isOnline && u.status === 'active') onlineNow += 1;
+
+      const secToday = studyTodayMap.get(u.id) || 0;
+      studySecondsToday += secToday;
+      if (secToday > 0) studyingTodayCount += 1;
+
+      if (isOnline || secToday > 0 || (u.last_active_at && u.last_active_at >= startOfTodayIso)) {
+        activeTodayUsers.push({
+          id: u.id,
+          username: u.username,
+          display_name: u.display_name,
+          role: u.role,
+          status: u.status,
+          is_online: isOnline,
+          active_sessions: sessCountByUser.get(u.id) || 0,
+          study_seconds_today: secToday,
+          last_ip: u.last_ip || '',
+          last_active_at: u.last_active_at || '',
+        });
+      }
+    }
+
+    activeTodayUsers.sort((a, b) => {
+      if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+      return b.study_seconds_today - a.study_seconds_today;
+    });
+
+    const trafficByDate = new Map();
+    for (const r of trafficRows) {
+      let ips = [];
+      try {
+        const parsed = JSON.parse(r.unique_ips_json || '[]');
+        if (Array.isArray(parsed)) ips = parsed;
+      } catch (_) {}
+      trafficByDate.set(r.date_key, {
+        date: r.date_key,
+        page_views: Number(r.page_views || 0),
+        api_requests: Number(r.api_requests || 0),
+        ips,
+        unique_ips: ips.length,
+        login_count: Number(r.login_count || 0),
+        rate_limited_count: Number(r.rate_limited_count || 0),
+      });
+    }
+
+    function aggregateTraffic(fromKey) {
+      let page_views = 0;
+      let api_requests = 0;
+      let login_count = 0;
+      let rate_limited_count = 0;
+      const ipSet = new Set();
+      for (const [k, row] of trafficByDate.entries()) {
+        if (k < fromKey) continue;
+        page_views += row.page_views;
+        api_requests += row.api_requests;
+        login_count += row.login_count;
+        rate_limited_count += row.rate_limited_count;
+        for (const ip of row.ips) ipSet.add(ip);
+      }
+      return { page_views, api_requests, unique_ips: ipSet.size, login_count, rate_limited_count };
+    }
+
+    const series14d = [];
+    for (let i = 13; i >= 0; i--) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - i);
+      const dk = getLocalDateKey(dt);
+      const row = trafficByDate.get(dk);
+      series14d.push({
+        date: dk,
+        page_views: row?.page_views || 0,
+        api_requests: row?.api_requests || 0,
+        unique_ips: row?.unique_ips || 0,
+        login_count: row?.login_count || 0,
+        rate_limited_count: row?.rate_limited_count || 0,
+      });
+    }
+
+    return sendJson(res, 200, {
+      summary: {
+        total_users: users.length,
+        active_users: activeUsers,
+        pending_users: pendingUsers,
+        locked_users: lockedUsers,
+        new_users_today: newToday,
+        new_users_7d: new7d,
+        new_users_30d: new30d,
+        online_now_count: onlineNow,
+        active_sessions_count: sessions.length,
+        studying_today_count: studyingTodayCount,
+        study_seconds_today: studySecondsToday,
+        study_seconds_7d: Number(study7dRow?.sec || 0),
+        study_seconds_30d: Number(study30dRow?.sec || 0),
+      },
+      traffic: {
+        today: aggregateTraffic(todayKey),
+        last_7d: aggregateTraffic(d7Key),
+        last_30d: aggregateTraffic(d30Key),
+        series_14d: series14d,
+      },
+      active_today_users: activeTodayUsers.slice(0, 30),
+      security_settings: sec,
+      rate_limiter: getRateLimiterStats(),
+    });
+  }
+
+  if (pathname === '/api/admin/users' && method === 'GET') {
+    const statusFilter = urlObj.searchParams.get('status') || 'all';
+    const search = (urlObj.searchParams.get('search') || '').trim().toLowerCase();
+    const todayKey = getLocalDateKey();
+    const nowIso = new Date().toISOString();
+    const cutoff15mIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+
+    const [users, sessions, todayStudy, totalStudy, vocabCounts] = await Promise.all([
+      db.all(
+        `SELECT id, username, display_name, role, status, locked_reason, last_login_at, last_active_at, last_ip, invited_by_code, created_at
+         FROM users ORDER BY id ASC`
+      ),
+      db.all(
+        `SELECT user_id, device_label, ip_address, created_at, last_seen_at
+         FROM sessions WHERE expires_at > ? ORDER BY created_at DESC`,
+        [nowIso]
+      ),
+      db.all('SELECT user_id, COALESCE(SUM(duration_seconds), 0) AS sec FROM study_sessions WHERE date_key = ? GROUP BY user_id', [todayKey]),
+      db.all('SELECT user_id, COALESCE(SUM(duration_seconds), 0) AS sec FROM study_sessions GROUP BY user_id'),
+      db.all('SELECT user_id, COUNT(*) AS c FROM user_vocab GROUP BY user_id'),
+    ]);
+
+    const sessMap = new Map();
+    for (const s of sessions) {
+      if (!sessMap.has(s.user_id)) sessMap.set(s.user_id, []);
+      sessMap.get(s.user_id).push({
+        device_label: s.device_label || 'Trình duyệt khác',
+        ip_address: s.ip_address || '',
+        created_at: s.created_at,
+        last_seen_at: s.last_seen_at || s.created_at,
+      });
+    }
+    const todayMap = new Map(todayStudy.map((r) => [r.user_id, Number(r.sec || 0)]));
+    const totalMap = new Map(totalStudy.map((r) => [r.user_id, Number(r.sec || 0)]));
+    const vocabMap = new Map(vocabCounts.map((r) => [r.user_id, Number(r.c || 0)]));
+
+    let result = users.map((u) => {
+      const uSess = sessMap.get(u.id) || [];
+      const isOnline = Boolean(
+        u.status === 'active' &&
+          ((u.last_active_at && u.last_active_at >= cutoff15mIso) || uSess.some((s) => s.last_seen_at >= cutoff15mIso))
+      );
+      return {
+        ...u,
+        active_sessions: uSess.length,
+        sessions: uSess,
+        study_seconds_today: todayMap.get(u.id) || 0,
+        study_seconds_total: totalMap.get(u.id) || 0,
+        vocab_count: vocabMap.get(u.id) || 0,
+        is_online: isOnline,
+      };
+    });
+
+    if (statusFilter !== 'all') {
+      result = result.filter((u) => u.status === statusFilter);
+    }
+    if (search) {
+      result = result.filter(
+        (u) =>
+          u.username.toLowerCase().includes(search) ||
+          u.display_name.toLowerCase().includes(search) ||
+          (u.last_ip || '').toLowerCase().includes(search)
+      );
+    }
+
+    return sendJson(res, 200, { users: result });
+  }
+
+  let m = pathname.match(/^\/api\/admin\/users\/(\d+)\/status$/);
+  if (m && method === 'POST') {
+    const targetId = Number(m[1]);
+    const body = await readRequestBody(req);
+    const nextStatus = String(body.status || '').trim();
+    if (!['active', 'pending', 'locked'].includes(nextStatus)) {
+      return sendJson(res, 400, { error: 'Trạng thái không hợp lệ.' });
+    }
+    if (targetId === adminUser.id && nextStatus !== 'active') {
+      return sendJson(res, 400, { error: 'Không thể tự khóa chính tài khoản Quản trị viên đang đăng nhập.' });
+    }
+    const target = await db.get('SELECT id, username, status FROM users WHERE id = ?', [targetId]);
+    if (!target) return sendJson(res, 404, { error: 'Không tìm thấy người dùng.' });
+
+    const reason = nextStatus === 'locked' ? String(body.locked_reason || '').trim().slice(0, 200) : '';
+    await db.run('UPDATE users SET status = ?, locked_reason = ? WHERE id = ?', [nextStatus, reason, targetId]);
+    if (nextStatus !== 'active') {
+      await forceLogoutUser(db, targetId);
+    }
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: `Đổi trạng thái @${target.username}: ${target.status} -> ${nextStatus}${reason ? ` (${reason})` : ''}`,
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  m = pathname.match(/^\/api\/admin\/users\/(\d+)\/force-logout$/);
+  if (m && method === 'POST') {
+    const targetId = Number(m[1]);
+    if (targetId === adminUser.id) {
+      return sendJson(res, 400, { error: 'Không thể tự ép đăng xuất chính phiên bạn đang dùng.' });
+    }
+    const target = await db.get('SELECT id, username FROM users WHERE id = ?', [targetId]);
+    if (!target) return sendJson(res, 404, { error: 'Không tìm thấy người dùng.' });
+
+    const removed = await forceLogoutUser(db, targetId);
+    await logAccessEvent(db, {
+      event_type: 'force_logout',
+      user_id: target.id,
+      username: target.username,
+      req,
+      status: 'ok',
+      detail: `Admin @${adminUser.username} ép đăng xuất (${removed} phiên)`,
+    });
+    return sendJson(res, 200, { ok: true, removed });
+  }
+
+  m = pathname.match(/^\/api\/admin\/users\/(\d+)\/reset-password$/);
+  if (m && method === 'POST') {
+    const targetId = Number(m[1]);
+    const body = await readRequestBody(req);
+    const target = await db.get('SELECT id, username FROM users WHERE id = ?', [targetId]);
+    if (!target) return sendJson(res, 404, { error: 'Không tìm thấy người dùng.' });
+
+    try {
+      await adminResetPassword(db, targetId, body.new_password);
+      await logAccessEvent(db, {
+        event_type: 'admin_action',
+        user_id: adminUser.id,
+        username: adminUser.username,
+        req,
+        status: 'ok',
+        detail: `Đặt lại mật khẩu & thu hồi phiên của @${target.username}`,
+      });
+      return sendJson(res, 200, { ok: true });
+    } catch (err) {
+      return sendJson(res, 400, { error: err.message });
+    }
+  }
+
+  if (pathname === '/api/admin/invites' && method === 'GET') {
+    const invites = await db.all('SELECT * FROM invite_codes ORDER BY id DESC');
+    return sendJson(res, 200, { invites });
+  }
+
+  if (pathname === '/api/admin/invites' && method === 'POST') {
+    const body = await readRequestBody(req);
+    let code = String(body.code || '').trim().toUpperCase();
+    if (!code) {
+      const part1 = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const part2 = crypto.randomBytes(2).toString('hex').toUpperCase();
+      code = `HNS-${part1}-${part2}`;
+    }
+    if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+      return sendJson(res, 400, { error: 'Mã mời chỉ gồm 4–32 ký tự chữ hoa, số, dấu gạch (-, _).' });
+    }
+    const existing = await db.get('SELECT id FROM invite_codes WHERE code = ?', [code]);
+    if (existing) {
+      return sendJson(res, 400, { error: `Mã mời "${code}" đã tồn tại.` });
+    }
+
+    const parsedMax = body.max_uses === '' || body.max_uses === undefined ? 1 : parseInt(body.max_uses, 10);
+    const maxUses = Math.max(0, Math.min(10000, Number.isNaN(parsedMax) ? 1 : parsedMax));
+    const expDays = Number(body.expires_days || 0);
+    const expiresAt = expDays > 0 ? new Date(Date.now() + expDays * 86400 * 1000).toISOString() : '';
+    const note = String(body.note || '').trim().slice(0, 160);
+    const nowIso = new Date().toISOString();
+
+    const info = await db.run(
+      `INSERT INTO invite_codes (code, note, max_uses, used_count, expires_at, is_active, created_by, created_at)
+       VALUES (?, ?, ?, 0, ?, 1, ?, ?)`,
+      [code, note, maxUses, expiresAt, adminUser.id, nowIso]
+    );
+
+    const invite = await db.get('SELECT * FROM invite_codes WHERE id = ?', [Number(info.lastInsertRowid)]);
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: `Tạo mã mời ${code} (tối đa ${maxUses === 0 ? 'không giới hạn' : maxUses} lượt)`,
+    });
+    return sendJson(res, 200, { ok: true, invite });
+  }
+
+  m = pathname.match(/^\/api\/admin\/invites\/(\d+)$/);
+  if (m && method === 'PATCH') {
+    const id = Number(m[1]);
+    const body = await readRequestBody(req);
+    const isActive = body.is_active ? 1 : 0;
+    const inv = await db.get('SELECT id, code FROM invite_codes WHERE id = ?', [id]);
+    if (!inv) return sendJson(res, 404, { error: 'Không tìm thấy mã mời.' });
+    await db.run('UPDATE invite_codes SET is_active = ? WHERE id = ?', [isActive, id]);
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: `${isActive ? 'Bật' : 'Tắt'} mã mời ${inv.code}`,
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (m && method === 'DELETE') {
+    const id = Number(m[1]);
+    const inv = await db.get('SELECT id, code FROM invite_codes WHERE id = ?', [id]);
+    if (!inv) return sendJson(res, 404, { error: 'Không tìm thấy mã mời.' });
+    await db.run('DELETE FROM invite_codes WHERE id = ?', [id]);
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: `Xóa mã mời ${inv.code}`,
+    });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (pathname === '/api/admin/logs' && method === 'GET') {
+    const eventType = urlObj.searchParams.get('event_type') || 'all';
+    const search = (urlObj.searchParams.get('search') || '').trim();
+    const limit = Math.max(10, Math.min(300, Number(urlObj.searchParams.get('limit') || 100)));
+
+    const where = [];
+    const params = [];
+    if (eventType !== 'all') {
+      where.push('event_type = ?');
+      params.push(eventType);
+    }
+    if (search) {
+      const kw = `%${search}%`;
+      where.push('(username LIKE ? OR ip_address LIKE ? OR detail LIKE ? OR device_label LIKE ?)');
+      params.push(kw, kw, kw, kw);
+    }
+    const sql = `SELECT * FROM access_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`;
+    params.push(limit);
+
+    const logs = await db.all(sql, params);
+    return sendJson(res, 200, { logs });
+  }
+
+  if (pathname === '/api/admin/settings' && method === 'PUT') {
+    const body = await readRequestBody(req);
+    const updates = {};
+
+    if (body.registration_mode !== undefined) {
+      const rm = String(body.registration_mode).trim();
+      if (!['open', 'approval', 'invite', 'closed'].includes(rm)) {
+        return sendJson(res, 400, { error: 'Chế độ đăng ký không hợp lệ.' });
+      }
+      updates.registration_mode = rm;
+    }
+    if (body.max_sessions_per_user !== undefined) {
+      const ms = parseInt(body.max_sessions_per_user, 10);
+      if (Number.isNaN(ms) || ms < 0 || ms > 10) {
+        return sendJson(res, 400, { error: 'Giới hạn thiết bị phải từ 0 (không giới hạn) đến 10.' });
+      }
+      updates.max_sessions_per_user = String(ms);
+    }
+    if (body.rate_limit_enabled !== undefined) {
+      const en = body.rate_limit_enabled === true || String(body.rate_limit_enabled) === '1' || String(body.rate_limit_enabled) === 'true';
+      updates.rate_limit_enabled = en ? '1' : '0';
+    }
+    if (body.rate_limit_api_per_min !== undefined) {
+      const apiLim = parseInt(body.rate_limit_api_per_min, 10);
+      if (Number.isNaN(apiLim) || apiLim < 10 || apiLim > 5000) {
+        return sendJson(res, 400, { error: 'Giới hạn API/phút phải từ 10 đến 5000.' });
+      }
+      updates.rate_limit_api_per_min = String(apiLim);
+    }
+    if (body.rate_limit_auth_per_15m !== undefined) {
+      const authLim = parseInt(body.rate_limit_auth_per_15m, 10);
+      if (Number.isNaN(authLim) || authLim < 2 || authLim > 500) {
+        return sendJson(res, 400, { error: 'Giới hạn đăng nhập/15 phút phải từ 2 đến 500.' });
+      }
+      updates.rate_limit_auth_per_15m = String(authLim);
+    }
+
+    for (const [k, v] of Object.entries(updates)) {
+      await setSetting(db, k, v);
+    }
+    invalidateSecuritySettingsCache();
+
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: `Cập nhật chính sách truy cập: ${JSON.stringify(updates)}`,
+    });
+
+    return sendJson(res, 200, { ok: true, settings: await getSecuritySettings(db, true) });
+  }
+
+  if (pathname === '/api/admin/rate-limit/reset' && method === 'POST') {
+    resetRateLimiter();
+    await logAccessEvent(db, {
+      event_type: 'admin_action',
+      user_id: adminUser.id,
+      username: adminUser.username,
+      req,
+      status: 'ok',
+      detail: 'Đặt lại toàn bộ bộ đếm chặn spam (Rate Limiter)',
+    });
+    return sendJson(res, 200, { ok: true, rate_limiter: getRateLimiterStats() });
+  }
+
+  return sendJson(res, 404, { error: 'Admin API không tồn tại.' });
+}
+
 async function handleApi(req, res, urlObj) {
   const db = await getDb();
   const pathname = urlObj.pathname;
   const method = req.method.toUpperCase();
+  const ip = getClientIp(req);
 
   // ---------------- PUBLIC HEALTH & AUTH ROUTES ----------------
   if (pathname === '/api/health' && method === 'GET') {
@@ -480,6 +987,51 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
+  const sec = await getSecuritySettings(db);
+  recordTrafficHit({ type: 'api', ip });
+
+  if (sec.rate_limit_enabled === '1') {
+    if ((pathname === '/api/auth/login' || pathname === '/api/auth/register') && method === 'POST') {
+      const rl = checkRateLimit('auth', ip, sec.rate_limit_auth_per_15m, 15 * 60 * 1000);
+      if (!rl.allowed) {
+        recordTrafficHit({ type: 'rate_limited', ip });
+        if (shouldLogRateLimit(ip)) {
+          await logAccessEvent(db, {
+            event_type: 'rate_limited',
+            req,
+            path: pathname,
+            status: 'blocked',
+            detail: `Vượt giới hạn đăng nhập/đăng ký (${rl.limit} lần / 15 phút)`,
+          }).catch(() => {});
+        }
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        return sendJson(res, 429, {
+          error: `Bạn thao tác quá nhanh. Vui lòng thử lại sau ${rl.retryAfterSec} giây.`,
+          retry_after_sec: rl.retryAfterSec,
+        });
+      }
+    } else if (!pathname.startsWith('/api/admin/')) {
+      const rl = checkRateLimit('api', ip, sec.rate_limit_api_per_min, 60 * 1000);
+      if (!rl.allowed) {
+        recordTrafficHit({ type: 'rate_limited', ip });
+        if (shouldLogRateLimit(ip)) {
+          await logAccessEvent(db, {
+            event_type: 'rate_limited',
+            req,
+            path: pathname,
+            status: 'blocked',
+            detail: `Vượt giới hạn API (${rl.limit} yêu cầu / phút)`,
+          }).catch(() => {});
+        }
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        return sendJson(res, 429, {
+          error: `Hệ thống đang giới hạn tần suất truy cập. Thử lại sau ${rl.retryAfterSec} giây.`,
+          retry_after_sec: rl.retryAfterSec,
+        });
+      }
+    }
+  }
+
   if (pathname === '/api/auth/me' && method === 'GET') {
     const [user, countRow] = await Promise.all([
       getAuthenticatedUser(db, req),
@@ -489,16 +1041,42 @@ async function handleApi(req, res, urlObj) {
       authenticated: Boolean(user),
       user,
       has_users: Number(countRow?.c || 0) > 0,
+      registration_mode: sec.registration_mode,
     });
   }
 
   if (pathname === '/api/auth/register' && method === 'POST') {
     const body = await readRequestBody(req);
     try {
-      const user = await registerUser(db, body);
-      const token = await createSession(db, user.id);
+      const { user, pendingApproval } = await registerUser(db, body, req);
+      if (pendingApproval) {
+        await logAccessEvent(db, {
+          event_type: 'register_pending',
+          user_id: user.id,
+          username: user.username,
+          req,
+          status: 'pending',
+          detail: 'Đăng ký mới thành công, đang chờ Quản trị viên duyệt',
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          pending: true,
+          message: 'Đăng ký thành công! Tài khoản của bạn đang chờ Quản trị viên duyệt trước khi đăng nhập.',
+        });
+      }
+
+      const { token } = await createSession(db, user.id, req);
       setSessionCookie(req, res, token);
-      return sendJson(res, 200, { ok: true, user });
+      recordTrafficHit({ type: 'login', ip });
+      await logAccessEvent(db, {
+        event_type: 'register_ok',
+        user_id: user.id,
+        username: user.username,
+        req,
+        status: 'ok',
+        detail: user.role === 'admin' ? 'Tạo tài khoản Quản trị viên đầu tiên' : 'Đăng ký tài khoản mới thành công',
+      });
+      return sendJson(res, 200, { ok: true, pending: false, user });
     } catch (err) {
       return sendJson(res, 400, { error: err.message });
     }
@@ -508,27 +1086,77 @@ async function handleApi(req, res, urlObj) {
     const body = await readRequestBody(req);
     try {
       const user = await loginUser(db, body);
-      const token = await createSession(db, user.id);
+      const { token, evictedCount } = await createSession(db, user.id, req);
       setSessionCookie(req, res, token);
-      return sendJson(res, 200, { ok: true, user });
+      recordTrafficHit({ type: 'login', ip });
+      await logAccessEvent(db, {
+        event_type: 'login_ok',
+        user_id: user.id,
+        username: user.username,
+        req,
+        status: 'ok',
+        detail:
+          evictedCount > 0
+            ? `Đăng nhập thành công (tự động đá ${evictedCount} phiên thiết bị cũ)`
+            : 'Đăng nhập thành công',
+      });
+      return sendJson(res, 200, { ok: true, user, evicted_sessions: evictedCount });
     } catch (err) {
-      return sendJson(res, 401, { error: err.message });
+      await logAccessEvent(db, {
+        event_type: err.logEvent || 'login_fail',
+        username: String(body?.username || '').trim().toLowerCase(),
+        req,
+        status: err.logEvent === 'login_blocked' ? 'blocked' : 'fail',
+        detail: err.message,
+      }).catch(() => {});
+      return sendJson(res, err.statusCode || 401, { error: err.message });
     }
   }
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
     const token = extractToken(req);
+    const authUser = await getAuthenticatedUser(db, req).catch(() => null);
     await deleteSession(db, token);
     clearSessionCookie(req, res);
+    if (authUser) {
+      await logAccessEvent(db, {
+        event_type: 'logout',
+        user_id: authUser.id,
+        username: authUser.username,
+        req,
+        status: 'ok',
+        detail: 'Người dùng tự đăng xuất',
+      }).catch(() => {});
+    }
     return sendJson(res, 200, { ok: true });
   }
 
   // ---------------- AUTHENTICATION GATE ----------------
   const user = await getAuthenticatedUser(db, req);
   if (!user) {
+    if (pathname.startsWith('/api/admin/') && sec.rate_limit_enabled === '1') {
+      const rl = checkRateLimit('api', ip, sec.rate_limit_api_per_min, 60 * 1000);
+      if (!rl.allowed) {
+        recordTrafficHit({ type: 'rate_limited', ip });
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        return sendJson(res, 429, { error: 'Vượt giới hạn tần suất truy cập.', retry_after_sec: rl.retryAfterSec });
+      }
+    }
     return sendJson(res, 401, { error: 'Vui lòng đăng nhập để tiếp tục.' });
   }
   const userId = user.id;
+
+  if (pathname.startsWith('/api/admin/')) {
+    if (user.role !== 'admin' && sec.rate_limit_enabled === '1') {
+      const rl = checkRateLimit('api', ip, sec.rate_limit_api_per_min, 60 * 1000);
+      if (!rl.allowed) {
+        recordTrafficHit({ type: 'rate_limited', ip });
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        return sendJson(res, 429, { error: 'Vượt giới hạn tần suất truy cập.', retry_after_sec: rl.retryAfterSec });
+      }
+    }
+    return handleAdminApi(req, res, db, urlObj, method, user);
+  }
 
   if (pathname === '/api/auth/change-password' && method === 'POST') {
     const body = await readRequestBody(req);
@@ -1363,11 +1991,13 @@ async function handleApi(req, res, urlObj) {
     for (const k of userKeys) {
       if (body[k] !== undefined) await setUserSetting(db, userId, k, body[k]);
     }
-    if (body.news_interval_days !== undefined) {
-      await setSetting(db, 'news_interval_days', body.news_interval_days);
-    }
-    if (body.video_interval_days !== undefined) {
-      await setSetting(db, 'video_interval_days', body.video_interval_days);
+    if (user.role === 'admin') {
+      if (body.news_interval_days !== undefined) {
+        await setSetting(db, 'news_interval_days', body.news_interval_days);
+      }
+      if (body.video_interval_days !== undefined) {
+        await setSetting(db, 'video_interval_days', body.video_interval_days);
+      }
     }
     return sendJson(res, 200, { ok: true, settings: await getUserSettings(db, userId) });
   }
@@ -1409,6 +2039,9 @@ const server = http.createServer(async (req, res) => {
       await handleApi(req, res, urlObj);
       return;
     }
+    if (req.method.toUpperCase() === 'GET' && urlObj.pathname === '/') {
+      recordTrafficHit({ type: 'page', ip: getClientIp(req) });
+    }
     serveStaticFile(req, res, urlObj.pathname);
   } catch (err) {
     console.error('[Server Error]', err);
@@ -1420,6 +2053,7 @@ const server = http.createServer(async (req, res) => {
 
 async function start() {
   const db = await getDb();
+  startTrafficFlusher(db);
 
   if (!db.isRemote && process.env.DISABLE_AUTO_IMPORT !== '1') {
     try {

@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts, openModal, closeModal, refreshDueBadge } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts, openModal, closeModal, refreshDueBadge } from '../app.js';
 
 let activeSubTab = 'mine';
 let filterHsk = 0;
@@ -17,7 +17,7 @@ export async function renderVocab(root) {
   root.innerHTML = `
     <div class="tabs">
       <button class="tab-btn ${activeSubTab === 'mine' ? 'active' : ''}" data-tab="mine">📚 Kho từ của tôi</button>
-      <button class="tab-btn ${activeSubTab === 'curriculum' ? 'active' : ''}" data-tab="curriculum">🚀 Đẩy nhanh từ giáo trình HSK 1–5</button>
+      <button class="tab-btn ${activeSubTab === 'curriculum' ? 'active' : ''}" data-tab="curriculum">🚀 Đẩy nhanh từ giáo trình HSK 1–4B</button>
       <button class="tab-btn ${activeSubTab === 'auto' ? 'active' : ''}" data-tab="auto">⚡ Tự động đẩy &amp; Thư mục Auto-Import</button>
     </div>
     <div id="vocab-tab-body"></div>
@@ -51,7 +51,7 @@ async function renderMyVocabTab(container) {
           <input class="input" id="v-search" placeholder="Tìm chữ Hán, Pinyin hoặc nghĩa tiếng Việt..." value="${escapeHtml(searchKeyword)}" />
           <select class="select" id="v-hsk" style="max-width:130px">
             <option value="0" ${filterHsk === 0 ? 'selected' : ''}>Tất cả HSK</option>
-            ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}" ${filterHsk === l ? 'selected' : ''}>HSK ${l}</option>`).join('')}
+            ${BOOK_LEVELS.map((b) => `<option value="${b.level}" ${filterHsk === b.level ? 'selected' : ''}>${b.label}</option>`).join('')}
           </select>
           <select class="select" id="v-status" style="max-width:150px">
             <option value="all" ${filterStatus === 'all' ? 'selected' : ''}>Mọi trạng thái</option>
@@ -92,7 +92,7 @@ async function renderMyVocabTab(container) {
                     <div>${escapeHtml(w.meaning_vi)}</div>
                     ${w.example_zh ? `<div class="text-xs text-muted zh">${escapeHtml(w.example_zh)}</div>` : ''}
                   </td>
-                  <td><span class="badge badge-hsk">HSK ${w.hsk_level} · B${w.lesson}</span></td>
+                  <td><span class="badge badge-hsk">${escapeHtml(bookLabel(w.hsk_level))} · B${w.lesson}</span></td>
                   <td>
                     <span class="badge ${stCls}">${stText}</span>
                     <div class="text-xs text-muted">Lặp: ${w.repetitions} · EF ${Number(w.ease_factor).toFixed(2)}</div>
@@ -179,7 +179,7 @@ function showVocabModal(existing, onDone) {
         <div>
           <label class="label">Trình độ HSK</label>
           <select class="select" name="hsk_level">
-            ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}" ${Number(w.hsk_level) === l ? 'selected' : ''}>HSK ${l}</option>`).join('')}
+            ${BOOK_LEVELS.map((b) => `<option value="${b.level}" ${Number(w.hsk_level) === b.level ? 'selected' : ''}>${b.label}</option>`).join('')}
           </select>
         </div>
         <div>
@@ -234,15 +234,16 @@ async function renderCurriculumTab(container) {
     byLesson.get(w.lesson).push(w);
   }
 
+  const curLabel = bookLabel(curriculumHsk);
   container.innerHTML = `
     <div class="card mb-3">
       <div class="flex-between">
         <div class="pill-group">
-          ${[1, 2, 3, 4, 5].map((l) => `
-            <button class="pill ${curriculumHsk === l ? 'active' : ''}" data-lvl="${l}">Giáo trình HSK ${l}</button>
+          ${BOOK_LEVELS.map((b) => `
+            <button class="pill ${curriculumHsk === b.level ? 'active' : ''}" data-lvl="${b.level}">Giáo trình ${b.label}</button>
           `).join('')}
         </div>
-        <button class="btn btn-primary btn-sm" id="push-whole-hsk">⚡ Đẩy toàn bộ HSK ${curriculumHsk} vào SRS</button>
+        <button class="btn btn-primary btn-sm" id="push-whole-hsk">⚡ Đẩy toàn bộ ${curLabel} vào SRS</button>
       </div>
     </div>
 
@@ -253,7 +254,7 @@ async function renderCurriculumTab(container) {
         return `
           <div class="card">
             <div class="card-title">
-              <span>📖 HSK ${curriculumHsk} — Bài ${lesson} <span class="text-xs text-muted">(${learnedCount}/${words.length} từ đã đẩy)</span></span>
+              <span>📖 ${curLabel} — Bài ${lesson} <span class="text-xs text-muted">(${learnedCount}/${words.length} từ đã đẩy)</span></span>
               <button class="btn ${allLearned ? 'btn-outline' : 'btn-jade'} btn-sm push-lesson-btn" data-lesson="${lesson}">
                 ${allLearned ? '✓ Đã đẩy hết' : '＋ Đẩy cả bài'}
               </button>
@@ -286,7 +287,7 @@ async function renderCurriculumTab(container) {
       method: 'POST',
       body: { hsk_level: curriculumHsk, lesson: 0, include_grammar: true },
     });
-    toast(`Đã đẩy ${res.vocab_added} từ mới và ${res.grammar_added} cấu trúc ngữ pháp HSK ${curriculumHsk}!`, 'success');
+    toast(`Đã đẩy ${res.vocab_added} từ mới và ${res.grammar_added} cấu trúc ngữ pháp ${curLabel}!`, 'success');
     refreshDueBadge();
     renderCurriculumTab(container);
   };

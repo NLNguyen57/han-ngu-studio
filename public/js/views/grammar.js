@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts } from '../app.js';
 
 let subTab = 'learned';
 let grammarHsk = 0;
@@ -36,7 +36,7 @@ async function renderLearnedGrammar(container) {
       <div class="flex-between">
         <div class="pill-group">
           <button class="pill ${grammarHsk === 0 ? 'active' : ''}" data-h="0">Tất cả (${items.length})</button>
-          ${[1, 2, 3, 4, 5].map((l) => `<button class="pill ${grammarHsk === l ? 'active' : ''}" data-h="${l}">HSK ${l}</button>`).join('')}
+          ${BOOK_LEVELS.map((b) => `<button class="pill ${grammarHsk === b.level ? 'active' : ''}" data-h="${b.level}">${b.label}</button>`).join('')}
         </div>
         <button class="btn btn-primary btn-sm" id="g-quick-quiz">✍️ Tạo bài tập ngay</button>
       </div>
@@ -46,7 +46,7 @@ async function renderLearnedGrammar(container) {
       ${items.length === 0 ? '<div class="card">Chưa có cấu trúc ngữ pháp nào ở cấp độ này.</div>' : items.map((g) => `
         <div class="card">
           <div class="flex-between">
-            <span class="badge badge-hsk">HSK ${g.hsk_level} · Bài ${g.lesson}</span>
+            <span class="badge badge-hsk">${escapeHtml(bookLabel(g.hsk_level))} · Bài ${g.lesson}</span>
             <div class="flex gap-2">
               <span class="badge ${g.mastery_score >= 70 ? 'badge-mastered' : 'badge-learning'}">Thành thạo: ${g.mastery_score}%</span>
               <button class="btn-mini g-del" data-id="${g.id}" title="Xóa">🗑️</button>
@@ -100,11 +100,11 @@ async function renderPushGrammar(container) {
     <div class="grid grid-2 mb-3">
       <div class="card">
         <div class="card-title">
-          <span>📖 Giáo trình ngữ pháp HSK 1–5</span>
-          <button class="btn btn-jade btn-sm" id="gp-push-level">⚡ Đẩy toàn bộ HSK ${currGrammarHsk}</button>
+          <span>📖 Giáo trình ngữ pháp HSK 1–4B</span>
+          <button class="btn btn-jade btn-sm" id="gp-push-level">⚡ Đẩy toàn bộ ${escapeHtml(bookLabel(currGrammarHsk))}</button>
         </div>
         <div class="pill-group mb-3">
-          ${[1, 2, 3, 4, 5].map((l) => `<button class="pill ${currGrammarHsk === l ? 'active' : ''}" data-lvl="${l}">HSK ${l}</button>`).join('')}
+          ${BOOK_LEVELS.map((b) => `<button class="pill ${currGrammarHsk === b.level ? 'active' : ''}" data-lvl="${b.level}">${b.label}</button>`).join('')}
         </div>
         <div class="grid" style="gap:10px;max-height:520px;overflow-y:auto">
           ${items.map((g) => `
@@ -139,7 +139,7 @@ async function renderPushGrammar(container) {
             <div>
               <label class="label">Cấp độ HSK</label>
               <select class="select" name="hsk_level">
-                ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}">HSK ${l}</option>`).join('')}
+                ${BOOK_LEVELS.map((b) => `<option value="${b.level}">${b.label}</option>`).join('')}
               </select>
             </div>
             <div>
@@ -180,7 +180,7 @@ async function renderPushGrammar(container) {
 
   container.querySelector('#gp-push-level').onclick = async () => {
     const res = await api('/api/grammar/push-curriculum', { method: 'POST', body: { hsk_level: currGrammarHsk } });
-    toast(`Đã đẩy ${res.added} cấu trúc ngữ pháp HSK ${currGrammarHsk}!`, 'success');
+    toast(`Đã đẩy ${res.added} cấu trúc ngữ pháp ${bookLabel(currGrammarHsk)}!`, 'success');
     renderPushGrammar(container);
   };
 
@@ -218,7 +218,7 @@ async function renderGrammarQuizTab(container) {
                 <label class="label">Chọn trình độ đã học</label>
                 <select class="select" name="hsk_level">
                   <option value="0">Tất cả ngữ pháp đã học (${learned.length} mẫu)</option>
-                  ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}">Chỉ HSK ${l}</option>`).join('')}
+                  ${BOOK_LEVELS.map((b) => `<option value="${b.level}">Chỉ ${b.label}</option>`).join('')}
                 </select>
               </div>
               <div>
@@ -253,7 +253,7 @@ async function renderGrammarQuizTab(container) {
                   ${history.slice(0, 8).map((h) => `
                     <tr>
                       <td><strong>${h.correct_count}/${h.total_questions}</strong> (${Math.round((h.correct_count / Math.max(1, h.total_questions)) * 100)}%)</td>
-                      <td>${h.hsk_filter === '0' || h.hsk_filter === 'all' ? 'Tất cả' : `HSK ${h.hsk_filter}`}</td>
+                      <td>${h.hsk_filter === '0' || h.hsk_filter === 'all' ? 'Tất cả' : escapeHtml(bookLabel(h.hsk_filter))}</td>
                       <td class="text-xs text-muted">${new Date(h.created_at).toLocaleString('vi-VN')}</td>
                     </tr>
                   `).join('')}
@@ -339,7 +339,7 @@ async function renderGrammarQuizTab(container) {
           return `
             <div class="card">
               <div class="flex-between mb-2">
-                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · HSK ${q.hsk_level}</span>
+                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · ${escapeHtml(bookLabel(q.hsk_level))}</span>
                 <span class="text-xs text-muted">${escapeHtml(q.pattern)}</span>
               </div>
               <div class="zh" style="font-size:20px;font-weight:700;margin-bottom:6px">${escapeHtml(q.prompt_zh)}</div>
@@ -361,7 +361,7 @@ async function renderGrammarQuizTab(container) {
           return `
             <div class="card">
               <div class="flex-between mb-2">
-                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · HSK ${q.hsk_level}</span>
+                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · ${escapeHtml(bookLabel(q.hsk_level))}</span>
                 <span class="text-xs text-muted">${escapeHtml(q.pattern)}</span>
               </div>
               <div class="text-sm mb-2">Nghĩa tiếng Việt: <strong>${escapeHtml(q.prompt_vi)}</strong></div>
@@ -386,7 +386,7 @@ async function renderGrammarQuizTab(container) {
           return `
             <div class="card">
               <div class="flex-between mb-2">
-                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · HSK ${q.hsk_level}</span>
+                <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · ${escapeHtml(bookLabel(q.hsk_level))}</span>
               </div>
               <div class="text-sm mb-3"><strong>${escapeHtml(q.prompt_vi)}</strong></div>
               <div class="grid" style="gap:8px">
@@ -405,7 +405,7 @@ async function renderGrammarQuizTab(container) {
         return `
           <div class="card">
             <div class="flex-between mb-2">
-              <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · HSK ${q.hsk_level}</span>
+              <span class="badge badge-hsk">Câu ${idx + 1} · ${escapeHtml(q.type_label)} · ${escapeHtml(bookLabel(q.hsk_level))}</span>
               <span class="badge badge-learning">Dùng cấu trúc: ${escapeHtml(q.hint_pattern)}</span>
             </div>
             <div class="text-sm mb-2">Dịch sang tiếng Trung: <strong>${escapeHtml(q.prompt_vi)}</strong></div>

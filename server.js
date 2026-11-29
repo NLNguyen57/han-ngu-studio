@@ -92,7 +92,7 @@ const TEXTBOOKS = [
   },
   {
     id: 'hsk4b',
-    hsk_level: 4,
+    hsk_level: 5,
     short_label: 'HSK 4B',
     title: 'Giáo trình chuẩn HSK 4 (Tập 4B)',
     subtitle: 'HSK Standard Course 4B (hsk-course-4b.pdf)',
@@ -426,10 +426,12 @@ async function buildDashboardData(db, userId) {
   const cgTotalMap = new Map(cgTotalRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
   const cgLearnedMap = new Map(cgLearnedRows.map((r) => [r.hsk_level, Number(r.c || 0)]));
 
+  const BOOK_LABELS = { 1: 'HSK 1', 2: 'HSK 2', 3: 'HSK 3', 4: 'HSK 4A', 5: 'HSK 4B' };
   const curriculumProgress = [];
   for (let lvl = 1; lvl <= 5; lvl++) {
     curriculumProgress.push({
       hsk_level: lvl,
+      label: BOOK_LABELS[lvl],
       vocab_total: cvTotalMap.get(lvl) || 0,
       vocab_learned: cvLearnedMap.get(lvl) || 0,
       grammar_total: cgTotalMap.get(lvl) || 0,

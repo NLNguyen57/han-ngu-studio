@@ -11,7 +11,7 @@ export function renderAuthView(container, { hasUsers = true, onAuthenticated }) 
           <div class="brand-seal" style="width:48px;height:48px;font-size:26px">汉</div>
           <div>
             <div style="font-size:20px;font-weight:800;letter-spacing:-0.01em">Hán Ngữ Studio</div>
-            <div class="text-xs text-muted">Học tiếng Trung HSK 1–5 · SRS · Đọc báo · Thu âm</div>
+            <div class="text-xs text-muted">Học tiếng Trung HSK 1–4B · SRS · Đọc báo · Thu âm</div>
           </div>
         </div>
 

@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts } from '../app.js';
+import { api, BOOK_LEVELS, escapeHtml, toast, tts } from '../app.js';
 
 let readingsList = [];
 let activeReading = null;
@@ -75,7 +75,7 @@ function renderUI(root) {
           </select>
           <select class="select" name="hsk_level" style="max-width:150px">
             <option value="0">Trộn mọi HSK</option>
-            ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}">Ưu tiên HSK ${l}</option>`).join('')}
+            ${BOOK_LEVELS.map((b) => `<option value="${b.level}">Ưu tiên ${b.label}</option>`).join('')}
           </select>
           <select class="select" name="length_mode" style="max-width:155px">
             <option value="short">Ngắn (~150 chữ)</option>

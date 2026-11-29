@@ -52,10 +52,10 @@ module.exports = function buildSeedNews() {
     },
     {
       title: '绿色出行与环保生活成为社会新风尚',
-      source_name: '社会观察网 (Mẫu HSK 4-5)',
+      source_name: '社会观察网 (Mẫu HSK 4)',
       source_url: 'seed://news/green-lifestyle-china',
       published_at: daysAgoIso(0),
-      hsk_level_est: 5,
+      hsk_level_est: 4,
       summary_vi: 'Giao thông xanh bằng tàu điện ngầm, xe đạp công cộng và thói quen phân loại rác, giảm túi ni-lông đang trở thành phong cách sống văn minh tại các đô thị lớn Trung Quốc.',
       content_zh: [
         '近年来，保护自然环境与倡导绿色生活逐渐成为社会各界共同关注的话题。在很多大城市里，越来越多上班族开始选择乘坐地铁、公共汽车或骑自行车上下班，这种绿色出行方式既方便又环保。',

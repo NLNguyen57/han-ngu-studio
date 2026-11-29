@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts, navigate, refreshDueBadge } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts, navigate, refreshDueBadge } from '../app.js';
 
 let queue = [];
 let idx = 0;
@@ -104,7 +104,7 @@ function renderCard(root) {
       <div class="flex gap-2">
         <select class="select" id="srs-hsk-filter" style="width:auto">
           <option value="0" ${hskFilter === 0 ? 'selected' : ''}>Tất cả HSK</option>
-          ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}" ${hskFilter === l ? 'selected' : ''}>Chỉ HSK ${l}</option>`).join('')}
+          ${BOOK_LEVELS.map((b) => `<option value="${b.level}" ${hskFilter === b.level ? 'selected' : ''}>Chỉ ${b.label}</option>`).join('')}
         </select>
         <button class="btn btn-outline btn-sm" id="srs-toggle-pinyin">${showPinyin ? 'Ẩn Pinyin' : 'Hiện Pinyin'}</button>
       </div>
@@ -118,7 +118,7 @@ function renderCard(root) {
         <div class="card" style="text-align:center;padding:44px 28px">
           <div style="font-size:48px">🎉</div>
           <h2 style="margin:10px 0 6px">Hoàn thành phiên ôn tập SRS!</h2>
-          <p class="text-muted">Bạn đã xử lý xong toàn bộ thẻ đến hạn ôn tập${hskFilter ? ` cho HSK ${hskFilter}` : ''}. Thuật toán SM-2 đã tự động lên lịch cho lần ôn tiếp theo.</p>
+          <p class="text-muted">Bạn đã xử lý xong toàn bộ thẻ đến hạn ôn tập${hskFilter ? ` cho ${bookLabel(hskFilter)}` : ''}. Thuật toán SM-2 đã tự động lên lịch cho lần ôn tiếp theo.</p>
           <div class="flex gap-2" style="justify-content:center;margin-top:20px">
             <button class="btn btn-outline" id="srs-go-vocab">＋ Đẩy thêm từ mới</button>
             <button class="btn btn-primary" id="srs-go-reading">📖 Tạo bài đọc từ từ đã học</button>
@@ -149,7 +149,7 @@ function renderCard(root) {
       <div class="flashcard">
         <div>
           <div class="flex-between">
-            <span class="badge badge-hsk">HSK ${card.hsk_level} · Bài ${card.lesson}</span>
+            <span class="badge badge-hsk">${escapeHtml(bookLabel(card.hsk_level))} · Bài ${card.lesson}</span>
             <div class="flex gap-2">
               <button class="btn btn-outline btn-sm" id="srs-speak-btn" title="Phím R">🔊 Nghe mẫu (R)</button>
               <button class="btn ${isRecording ? 'btn-danger' : 'btn-outline'} btn-sm" id="srs-rec-btn">

@@ -21,14 +21,26 @@ import { renderTextbooks } from './views/textbooks.js';
 const ROUTES = {
   dashboard: { title: 'Tổng quan học tập', sub: 'Theo dõi tiến độ tiếng Trung toàn diện mỗi ngày', cat: 'general', render: renderDashboard },
   srs: { title: 'Ôn tập Spaced Repetition (SM-2)', sub: 'Nhắc lại ngắt quãng đúng thời điểm trước khi quên', cat: 'srs', render: renderSrs },
-  vocab: { title: 'Kho từ vựng & Đẩy bài tự động', sub: 'Quản lý từ vựng, đẩy nhanh HSK 1–5 và đồng bộ thư mục tự động', cat: 'vocab', render: renderVocab },
-  grammar: { title: 'Ngữ pháp & Tự tạo bài tập', sub: 'Đẩy mẫu câu HSK 1–5 và tự động sinh bài tập đa dạng', cat: 'grammar', render: renderGrammar },
-  dictation: { title: 'Dictation — Nghe chép chính tả', sub: 'Luyện nghe viết từng câu đầy đủ từ HSK 1 đến HSK 5', cat: 'dictation', render: renderDictation },
+  vocab: { title: 'Kho từ vựng & Đẩy bài tự động', sub: 'Quản lý từ vựng, đẩy nhanh HSK 1–4B và đồng bộ thư mục tự động', cat: 'vocab', render: renderVocab },
+  grammar: { title: 'Ngữ pháp & Tự tạo bài tập', sub: 'Đẩy mẫu câu HSK 1–4B và tự động sinh bài tập đa dạng', cat: 'grammar', render: renderGrammar },
+  dictation: { title: 'Dictation — Nghe chép chính tả', sub: 'Luyện nghe viết từng câu đầy đủ từ HSK 1 đến HSK 4B', cat: 'dictation', render: renderDictation },
   reading: { title: 'Tạo bài đọc cá nhân hóa', sub: 'Tổng hợp đoạn văn từ chính từ vựng và ngữ pháp bạn đã học', cat: 'reading', render: renderReading },
   pronunciation: { title: 'Phòng thu âm & Luyện phát âm', sub: 'Thu âm giọng đọc, xem sóng âm và đối chiếu giọng chuẩn', cat: 'pronunciation', render: renderPronunciation },
   news: { title: 'Báo tiếng Trung (Cập nhật mỗi 3 ngày)', sub: 'Đọc báo thực tế và click đẩy thẳng từ mới vào kho SRS', cat: 'news', render: renderNews },
-  textbooks: { title: 'Giáo trình chuẩn HSK 1–5 (PDF)', sub: 'Đọc trực tiếp giáo trình PDF kết hợp đẩy bài nhanh', cat: 'textbooks', render: renderTextbooks },
+  textbooks: { title: 'Giáo trình chuẩn HSK 1–4B (PDF)', sub: 'Đọc trực tiếp giáo trình PDF kết hợp đẩy bài nhanh', cat: 'textbooks', render: renderTextbooks },
 };
+
+export const BOOK_LEVELS = [
+  { level: 1, label: 'HSK 1' },
+  { level: 2, label: 'HSK 2' },
+  { level: 3, label: 'HSK 3' },
+  { level: 4, label: 'HSK 4A' },
+  { level: 5, label: 'HSK 4B' },
+];
+
+export function bookLabel(level) {
+  return BOOK_LEVELS.find((b) => b.level === Number(level))?.label || `HSK ${level}`;
+}
 
 export let currentRoute = 'dashboard';
 export let currentUser = null;

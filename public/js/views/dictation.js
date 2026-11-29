@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts, diffChinese, openModal, closeModal, refreshDueBadge } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts, diffChinese, openModal, closeModal, refreshDueBadge } from '../app.js';
 
 let activeTab = 'hsk'; // 'hsk' | 'youtube'
 
@@ -140,7 +140,7 @@ async function loadVideoData() {
 async function renderView(root) {
   root.innerHTML = `
     <div class="tabs">
-      <button class="tab-btn ${activeTab === 'hsk' ? 'active' : ''}" data-dtab="hsk">🎧 Câu chuẩn HSK 1–5</button>
+      <button class="tab-btn ${activeTab === 'hsk' ? 'active' : ''}" data-dtab="hsk">🎧 Câu chuẩn HSK 1–4B</button>
       <button class="tab-btn ${activeTab === 'youtube' ? 'active' : ''}" data-dtab="youtube">📺 Video YouTube (Truyện · Audio · Hoạt hình · 3 ngày)</button>
     </div>
     <div id="dictation-body"></div>
@@ -186,11 +186,11 @@ function renderHskTab(container) {
     <div class="card mb-3">
       <div class="flex-between">
         <div class="pill-group">
-          ${[1, 2, 3, 4, 5].map((l) => {
-            const st = perMap.get(l) || { practiced_sentences: 0, total_sentences: 20, avg_accuracy: 0 };
+          ${BOOK_LEVELS.map((b) => {
+            const st = perMap.get(b.level) || { practiced_sentences: 0, total_sentences: 20, avg_accuracy: 0 };
             return `
-              <button class="pill ${currentLevel === l ? 'active' : ''}" data-lvl="${l}">
-                HSK ${l} <span style="opacity:0.8">(${st.practiced_sentences}/${st.total_sentences})</span>
+              <button class="pill ${currentLevel === b.level ? 'active' : ''}" data-lvl="${b.level}">
+                ${b.label} <span style="opacity:0.8">(${st.practiced_sentences}/${st.total_sentences})</span>
               </button>
             `;
           }).join('')}
@@ -207,7 +207,7 @@ function renderHskTab(container) {
         <div class="flex-between mb-3">
           <div>
             <span class="badge badge-hsk">Câu ${sentenceIdx + 1} / ${sentences.length}</span>
-            <span class="badge badge-learning">HSK ${s.hsk_level} · Bài ${s.lesson} · ${escapeHtml(s.topic || '')}</span>
+            <span class="badge badge-learning">${escapeHtml(bookLabel(s.hsk_level))} · Bài ${s.lesson} · ${escapeHtml(s.topic || '')}</span>
             ${s.best_accuracy ? `<span class="badge badge-mastered">Điểm cao nhất: ${Math.round(s.best_accuracy)}%</span>` : ''}
           </div>
           <div class="flex gap-2">
@@ -652,7 +652,7 @@ async function renderYoutubeTab(container) {
             <img class="video-thumb" src="${escapeHtml(v.thumbnail_url || `https://i.ytimg.com/vi/${v.video_id}/mqdefault.jpg`)}" alt="" />
             <div style="min-width:0;flex:1">
               <div class="zh" style="font-size:13.5px;font-weight:700;line-height:1.35">${escapeHtml(v.title)}</div>
-              <div class="text-xs text-muted mt-2">${escapeHtml(v.channel_name)} · HSK ${v.hsk_level}</div>
+              <div class="text-xs text-muted mt-2">${escapeHtml(v.channel_name)} · ${escapeHtml(bookLabel(v.hsk_level))}</div>
               <div class="flex gap-2 mt-2" style="flex-wrap:wrap">
                 <span class="badge badge-hsk">${escapeHtml(CAT_META[v.category] || v.category)}</span>
                 ${v.completed ? '<span class="badge badge-mastered">✓ Hoàn thành</span>' : (v.best_accuracy > 0 ? `<span class="badge badge-learning">${Math.round(v.best_accuracy)}%</span>` : '')}
@@ -668,7 +668,7 @@ async function renderYoutubeTab(container) {
             <div class="flex-between mb-2">
               <div>
                 <h2 class="zh" style="margin:0;font-size:19px">${escapeHtml(selectedVideo.title)}</h2>
-                <div class="text-xs text-muted mt-2">${escapeHtml(selectedVideo.channel_name)} · ${escapeHtml(CAT_META[selectedVideo.category] || selectedVideo.category)} · HSK ${selectedVideo.hsk_level}</div>
+                <div class="text-xs text-muted mt-2">${escapeHtml(selectedVideo.channel_name)} · ${escapeHtml(CAT_META[selectedVideo.category] || selectedVideo.category)} · ${escapeHtml(bookLabel(selectedVideo.hsk_level))}</div>
               </div>
               <a class="btn btn-ghost btn-sm" href="https://www.youtube.com/watch?v=${encodeURIComponent(selectedVideo.video_id)}" target="_blank">↗ Mở YouTube</a>
             </div>
@@ -834,7 +834,7 @@ function showAddYoutubeModal(container) {
         <div>
           <label class="label">Trình độ HSK</label>
           <select class="select" name="hsk_level">
-            ${[1, 2, 3, 4, 5].map((l) => `<option value="${l}" ${l === 2 ? 'selected' : ''}>HSK ${l}</option>`).join('')}
+            ${BOOK_LEVELS.map((b) => `<option value="${b.level}" ${b.level === 2 ? 'selected' : ''}>${b.label}</option>`).join('')}
           </select>
         </div>
       </div>

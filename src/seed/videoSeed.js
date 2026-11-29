@@ -9,12 +9,12 @@ module.exports = function buildSeedVideos() {
   return [
     {
       video_id: 'DV1Hl0IFYUI',
-      title: 'HSK 4/5 | 完美的一天 — Truyện nghe chậm tiếng Trung (Mandarin Click)',
+      title: 'HSK 4 | 完美的一天 — Truyện nghe chậm tiếng Trung (Mandarin Click)',
       channel_name: 'Mandarin Click',
       category: 'story',
       hsk_level: 4,
       thumbnail_url: 'https://i.ytimg.com/vi/DV1Hl0IFYUI/mqdefault.jpg',
-      description: 'Truyện ngắn tiếng Trung đọc chậm, rõ từng âm tiết giúp luyện nghe chép và làm quen với cách kể chuyện tự nhiên ở trình độ HSK 4–5.',
+      description: 'Truyện ngắn tiếng Trung đọc chậm, rõ từng âm tiết giúp luyện nghe chép và làm quen với cách kể chuyện tự nhiên ở trình độ HSK 4.',
       published_at: daysAgoIso(9),
       transcript: [
         { start_sec: 0, end_sec: 15, hanzi: '今天天气很好，我想度过完美的一天。' },

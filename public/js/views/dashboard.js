@@ -1,4 +1,4 @@
-import { api, escapeHtml, formatDuration, navigate } from '../app.js';
+import { api, bookLabel, escapeHtml, formatDuration, navigate } from '../app.js';
 
 const CAT_NAMES = {
   general: 'Tổng quan',
@@ -126,7 +126,7 @@ export async function renderDashboard(root) {
 
       <div class="card">
         <div class="card-title">
-          <span>🎓 Tiến độ Giáo trình chuẩn HSK 1–5</span>
+          <span>🎓 Tiến độ Giáo trình chuẩn HSK 1–4B</span>
           <button class="btn btn-ghost btn-sm" id="dash-go-textbooks">Mở PDF giáo trình →</button>
         </div>
         <div class="grid" style="gap:12px">
@@ -136,7 +136,7 @@ export async function renderDashboard(root) {
             return `
               <div>
                 <div class="flex-between text-sm">
-                  <strong>HSK ${lvl.hsk_level}</strong>
+                  <strong>${escapeHtml(lvl.label || bookLabel(lvl.hsk_level))}</strong>
                   <span class="text-xs text-muted">Từ vựng ${lvl.vocab_learned}/${lvl.vocab_total} (${vp}%) · Ngữ pháp ${lvl.grammar_learned}/${lvl.grammar_total} (${gp}%)</span>
                 </div>
                 <div class="progress-track" style="margin-top:5px">

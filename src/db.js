@@ -2,11 +2,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createDbAdapter } = require('./dbAdapter');
 
-const hsk12 = require('./seed/hsk1_2');
+const hsk1 = require('./seed/hsk1');
+const hsk2 = require('./seed/hsk2');
 const hsk3 = require('./seed/hsk3');
-const hsk45 = require('./seed/hsk4_5');
+const hsk4a = require('./seed/hsk4a');
+const hsk4b = require('./seed/hsk4b');
 const buildSeedNews = require('./seed/newsSeed');
 const buildSeedVideos = require('./seed/videoSeed');
+
+const CURRICULUM_VERSION = 'hsk_1_4b_v2';
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT_DIR, 'data');
@@ -361,11 +365,22 @@ async function seedIfNeeded(db) {
   }));
   await db.batch(settingStmts, { transactional: false });
 
+  const verRow = await db.get('SELECT value FROM settings WHERE key = ?', ['curriculum_version']);
   const vocabRow = await db.get('SELECT COUNT(*) AS c FROM curriculum_vocab');
-  if (Number(vocabRow?.c || 0) === 0) {
+  if (verRow?.value !== CURRICULUM_VERSION || Number(vocabRow?.c || 0) === 0) {
+    // Xóa sạch giáo trình cũ (curriculum_*) để đồng bộ đúng 5 cuốn HSK 1-4B, giữ nguyên dữ liệu người dùng
+    await db.batch(
+      [
+        { sql: 'DELETE FROM curriculum_vocab', params: [] },
+        { sql: 'DELETE FROM curriculum_grammar', params: [] },
+        { sql: 'DELETE FROM dictation_sentences', params: [] },
+      ],
+      { transactional: false }
+    );
+
     const stmts = [];
 
-    for (const v of [...hsk12.vocab, ...hsk3.vocab, ...hsk45.vocab]) {
+    for (const v of [...hsk1.vocab, ...hsk2.vocab, ...hsk3.vocab, ...hsk4a.vocab, ...hsk4b.vocab]) {
       stmts.push({
         sql: `INSERT OR IGNORE INTO curriculum_vocab
           (hanzi, pinyin, meaning_vi, pos, hsk_level, lesson, example_zh, example_pinyin, example_vi)
@@ -384,7 +399,7 @@ async function seedIfNeeded(db) {
       });
     }
 
-    for (const g of [...hsk12.grammar, ...hsk3.grammar, ...hsk45.grammar]) {
+    for (const g of [...hsk1.grammar, ...hsk2.grammar, ...hsk3.grammar, ...hsk4a.grammar, ...hsk4b.grammar]) {
       stmts.push({
         sql: `INSERT OR IGNORE INTO curriculum_grammar
           (code, pattern, title, hsk_level, lesson, explanation_vi, usage_note, examples_json)
@@ -402,7 +417,7 @@ async function seedIfNeeded(db) {
       });
     }
 
-    for (const d of [...hsk12.dictation, ...hsk3.dictation, ...hsk45.dictation]) {
+    for (const d of [...hsk1.dictation, ...hsk2.dictation, ...hsk3.dictation, ...hsk4a.dictation, ...hsk4b.dictation]) {
       stmts.push({
         sql: `INSERT INTO dictation_sentences
           (hsk_level, lesson, topic, hanzi, pinyin, meaning_vi)
@@ -418,26 +433,29 @@ async function seedIfNeeded(db) {
       });
     }
 
-    for (const n of buildSeedNews()) {
-      stmts.push({
-        sql: `INSERT OR IGNORE INTO news_articles
-          (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
-        params: [
-          n.title,
-          n.source_name,
-          n.source_url,
-          n.published_at,
-          n.published_at,
-          n.content_zh,
-          n.summary_vi ?? '',
-          n.hsk_level_est ?? 4,
-          JSON.stringify(n.key_vocab || []),
-        ],
-      });
-    }
-
     await db.batch(stmts, { transactional: false });
+    await setSetting(db, 'curriculum_version', CURRICULUM_VERSION);
+  }
+
+  const newsRow = await db.get('SELECT COUNT(*) AS c FROM news_articles');
+  if (Number(newsRow?.c || 0) === 0) {
+    const newsStmts = buildSeedNews().map((n) => ({
+      sql: `INSERT OR IGNORE INTO news_articles
+        (title, source_name, source_url, published_at, fetched_at, content_zh, summary_vi, hsk_level_est, key_vocab_json, is_read, mined_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+      params: [
+        n.title,
+        n.source_name,
+        n.source_url,
+        n.published_at,
+        n.published_at,
+        n.content_zh,
+        n.summary_vi ?? '',
+        n.hsk_level_est ?? 4,
+        JSON.stringify(n.key_vocab || []),
+      ],
+    }));
+    await db.batch(newsStmts, { transactional: false });
   }
 
   // Seed dictation_videos độc lập để các DB hiện hữu vẫn tự bổ sung video khởi tạo

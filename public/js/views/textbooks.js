@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, refreshDueBadge } from '../app.js';
+import { api, bookLabel, escapeHtml, toast, refreshDueBadge } from '../app.js';
 
 let textbooks = [];
 let activeId = 'hsk1';
@@ -30,6 +30,7 @@ async function renderUI(root) {
     lessonsMap.get(g.lesson).grammar.push(g);
   }
 
+  const tbLabel = activeTb.short_label || bookLabel(activeTb.hsk_level);
   const localBlobUrl = localPdfUrls.get(activeTb.id) || '';
   const pdfSrc = activeTb.available ? `/api/textbooks/${activeTb.id}/pdf` : localBlobUrl;
 
@@ -88,14 +89,14 @@ async function renderUI(root) {
             </div>
             <div class="grid grid-2">
               <input class="input" name="meaning_vi" required placeholder="Nghĩa tiếng Việt" />
-              <input class="input" type="number" name="lesson" value="1" min="1" placeholder="Bài số" />
+              <input class="input" type="number" name="lesson" value="${activeTb.id === 'hsk4b' ? 11 : 1}" min="1" placeholder="Bài số" />
             </div>
-            <button type="submit" class="btn btn-primary btn-sm">＋ Đẩy vào kho SRS (HSK ${activeTb.hsk_level})</button>
+            <button type="submit" class="btn btn-primary btn-sm">＋ Đẩy vào kho SRS (${escapeHtml(tbLabel)})</button>
           </form>
         </div>
 
         <div class="card">
-          <div class="card-title">⚡ Đẩy nhanh bài học HSK ${activeTb.hsk_level}</div>
+          <div class="card-title">⚡ Đẩy nhanh bài học ${escapeHtml(tbLabel)}</div>
           <div class="grid" style="gap:10px">
             ${Array.from(lessonsMap.entries()).sort((a, b) => a[0] - b[0]).map(([lesson, data]) => {
               const learnedV = data.vocab.filter((x) => x.is_learned).length;
@@ -166,7 +167,7 @@ async function renderUI(root) {
         method: 'POST',
         body: { hsk_level: activeTb.hsk_level, lesson, include_grammar: true },
       });
-      toast(`HSK ${activeTb.hsk_level} Bài ${lesson}: Đẩy ${res.vocab_added} từ & ${res.grammar_added} ngữ pháp!`, 'success');
+      toast(`${tbLabel} Bài ${lesson}: Đẩy ${res.vocab_added} từ & ${res.grammar_added} ngữ pháp!`, 'success');
       refreshDueBadge();
       renderUI(root);
     };

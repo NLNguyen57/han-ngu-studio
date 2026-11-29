@@ -6,6 +6,7 @@ const hsk12 = require('./seed/hsk1_2');
 const hsk3 = require('./seed/hsk3');
 const hsk45 = require('./seed/hsk4_5');
 const buildSeedNews = require('./seed/newsSeed');
+const buildSeedVideos = require('./seed/videoSeed');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT_DIR, 'data');
@@ -17,9 +18,12 @@ const DB_PATH = path.join(DATA_DIR, 'tiengtrung.db');
 const DEFAULT_SETTINGS = {
   daily_goal_minutes: '30',
   news_interval_days: '3',
+  last_news_fetch_at: '',
+  video_interval_days: '3',
+  last_video_fetch_at: '',
+  video_category_cursor: '0',
   pomodoro_work_min: '25',
   pomodoro_break_min: '5',
-  last_news_fetch_at: '',
   ai_api_url: '',
   ai_api_key: '',
   ai_model: '',
@@ -175,6 +179,29 @@ async function initSchema(db) {
       accuracy REAL NOT NULL,
       created_at TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS dictation_videos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      video_id TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      channel_name TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'story',
+      hsk_level INTEGER NOT NULL DEFAULT 2,
+      thumbnail_url TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      transcript_json TEXT NOT NULL DEFAULT '[]',
+      published_at TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_video_dictation (
+      user_id INTEGER NOT NULL,
+      video_id INTEGER NOT NULL,
+      user_transcript TEXT NOT NULL DEFAULT '',
+      best_accuracy REAL NOT NULL DEFAULT 0,
+      attempts_count INTEGER NOT NULL DEFAULT 0,
+      completed INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, video_id)
+    )`,
     `CREATE TABLE IF NOT EXISTS readings (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
@@ -322,6 +349,7 @@ async function migrateSchema(db) {
     'CREATE INDEX IF NOT EXISTS idx_study_sessions_uid_date ON study_sessions(user_id, date_key)',
     'CREATE INDEX IF NOT EXISTS idx_recordings_uid ON recordings(user_id)',
     'CREATE INDEX IF NOT EXISTS idx_dictation_attempts_uid ON dictation_attempts(user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_user_video_dictation_uid ON user_video_dictation(user_id)',
     'CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)',
   ]);
 }
@@ -411,6 +439,29 @@ async function seedIfNeeded(db) {
 
     await db.batch(stmts, { transactional: false });
   }
+
+  // Seed dictation_videos độc lập để các DB hiện hữu vẫn tự bổ sung video khởi tạo
+  const videoRow = await db.get('SELECT COUNT(*) AS c FROM dictation_videos');
+  if (Number(videoRow?.c || 0) === 0) {
+    const videoStmts = buildSeedVideos().map((v) => ({
+      sql: `INSERT OR IGNORE INTO dictation_videos
+        (video_id, title, channel_name, category, hsk_level, thumbnail_url, description, transcript_json, published_at, fetched_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        v.video_id,
+        v.title,
+        v.channel_name ?? '',
+        v.category ?? 'story',
+        v.hsk_level ?? 2,
+        v.thumbnail_url ?? '',
+        v.description ?? '',
+        JSON.stringify(v.transcript || []),
+        v.published_at,
+        v.published_at,
+      ],
+    }));
+    await db.batch(videoStmts, { transactional: false });
+  }
 }
 
 async function seedStarterForUser(db, userId) {
@@ -487,6 +538,8 @@ async function getUserSettings(db, userId) {
     ...DEFAULT_USER_SETTINGS,
     news_interval_days: globalSettings.news_interval_days,
     last_news_fetch_at: globalSettings.last_news_fetch_at,
+    video_interval_days: globalSettings.video_interval_days,
+    last_video_fetch_at: globalSettings.last_video_fetch_at,
   };
   for (const r of rows) {
     merged[r.key] = r.value;

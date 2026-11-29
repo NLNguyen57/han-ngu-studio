@@ -40,6 +40,15 @@ const {
   fetchOnlineChineseArticle,
   annotateChineseText,
 } = require('./src/newsFetcher');
+const {
+  CATEGORIES: VIDEO_CATEGORIES,
+  parseYoutubeUrl,
+  parseSrtOrTextTranscript,
+  fetchOEmbedTitle,
+  getVideoUpdateStatus,
+  shouldAutoFetchVideo,
+  fetchNewYoutubeVideo,
+} = require('./src/videoFetcher');
 
 const HOST = process.env.HOST || '0.0.0.0';
 const PORT = Number(process.env.PORT || 3456);
@@ -943,6 +952,150 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, await getDictationStats(db, userId));
   }
 
+  // ---------------- DICTATION VIDEOS (YOUTUBE 3-DAY AUTO) ----------------
+  if (pathname === '/api/dictation/videos' && method === 'GET') {
+    const category = String(urlObj.searchParams.get('category') || '').trim();
+    const hasCat = VIDEO_CATEGORIES.includes(category);
+    const whereClause = hasCat ? 'WHERE v.category = ?' : '';
+    const params = hasCat ? [userId, category] : [userId];
+
+    const [rows, status] = await Promise.all([
+      db.all(
+        `SELECT v.*,
+                COALESCE(uvd.user_transcript, '') AS user_transcript,
+                COALESCE(uvd.best_accuracy, 0) AS best_accuracy,
+                COALESCE(uvd.attempts_count, 0) AS attempts_count,
+                COALESCE(uvd.completed, 0) AS completed
+         FROM dictation_videos v
+         LEFT JOIN user_video_dictation uvd ON uvd.video_id = v.id AND uvd.user_id = ?
+         ${whereClause}
+         ORDER BY v.published_at DESC, v.id DESC`,
+        params
+      ),
+      getVideoUpdateStatus(db),
+    ]);
+
+    const videos = rows.map((r) => {
+      let transcript = [];
+      try { transcript = JSON.parse(r.transcript_json || '[]'); } catch (_) {}
+      return { ...r, transcript };
+    });
+
+    return sendJson(res, 200, { videos, status });
+  }
+
+  if (pathname === '/api/dictation/videos/fetch-now' && method === 'POST') {
+    const body = await readRequestBody(req);
+    const result = await fetchNewYoutubeVideo(db, { force: true, category: String(body.category || '') });
+    if (result.video) {
+      let transcript = [];
+      try { transcript = JSON.parse(result.video.transcript_json || '[]'); } catch (_) {}
+      result.video = { ...result.video, transcript };
+    }
+    return sendJson(res, 200, { ...result, status: await getVideoUpdateStatus(db) });
+  }
+
+  if (pathname === '/api/dictation/videos/add' && method === 'POST') {
+    const body = await readRequestBody(req);
+    const ytId = parseYoutubeUrl(body.url || body.video_id);
+    if (!ytId) {
+      return sendJson(res, 400, { error: 'Link hoặc ID YouTube không hợp lệ.' });
+    }
+
+    const existing = await db.get('SELECT * FROM dictation_videos WHERE video_id = ?', [ytId]);
+    if (existing) {
+      let transcript = [];
+      try { transcript = JSON.parse(existing.transcript_json || '[]'); } catch (_) {}
+      return sendJson(res, 200, { ok: true, already_exists: true, video: { ...existing, transcript } });
+    }
+
+    let title = String(body.title || '').trim();
+    let channelName = String(body.channel_name || '').trim();
+    if (!title || !channelName) {
+      const meta = await fetchOEmbedTitle(ytId);
+      if (meta) {
+        if (!title && meta.title) title = meta.title;
+        if (!channelName && meta.channel_name) channelName = meta.channel_name;
+      }
+    }
+    if (!title) title = `Video YouTube (${ytId})`;
+    if (!channelName) channelName = 'YouTube';
+
+    const category = VIDEO_CATEGORIES.includes(body.category) ? body.category : 'story';
+    const hskLevel = Math.min(5, Math.max(1, Number(body.hsk_level || 2)));
+    const segments = parseSrtOrTextTranscript(body.transcript_text || '');
+    const nowIso = new Date().toISOString();
+
+    const info = await db.run(
+      `INSERT INTO dictation_videos
+       (video_id, title, channel_name, category, hsk_level, thumbnail_url, description, transcript_json, published_at, fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        ytId,
+        title,
+        channelName,
+        category,
+        hskLevel,
+        `https://i.ytimg.com/vi/${ytId}/mqdefault.jpg`,
+        String(body.description || 'Video do người học tự thêm để luyện nghe chép chính tả.').trim(),
+        JSON.stringify(segments),
+        nowIso,
+        nowIso,
+      ]
+    );
+
+    const saved = await db.get('SELECT * FROM dictation_videos WHERE id = ?', [info.lastInsertRowid]);
+    return sendJson(res, 200, { ok: true, video: { ...saved, transcript: segments } });
+  }
+
+  const videoTranscriptMatch = pathname.match(/^\/api\/dictation\/videos\/(\d+)\/transcript$/);
+  if (videoTranscriptMatch && method === 'POST') {
+    const vidDbId = Number(videoTranscriptMatch[1]);
+    const body = await readRequestBody(req);
+    const segments = parseSrtOrTextTranscript(body.transcript_text || '');
+    if (segments.length === 0) {
+      return sendJson(res, 400, { error: 'Không tìm thấy câu tiếng Trung hợp lệ trong phụ đề vừa dán.' });
+    }
+    await db.run('UPDATE dictation_videos SET transcript_json = ? WHERE id = ?', [JSON.stringify(segments), vidDbId]);
+    return sendJson(res, 200, { ok: true, transcript: segments });
+  }
+
+  const videoProgressMatch = pathname.match(/^\/api\/dictation\/videos\/(\d+)\/save-progress$/);
+  if (videoProgressMatch && method === 'POST') {
+    const vidDbId = Number(videoProgressMatch[1]);
+    const body = await readRequestBody(req);
+    const existing = await db.get(
+      'SELECT * FROM user_video_dictation WHERE user_id = ? AND video_id = ?',
+      [userId, vidDbId]
+    );
+    const nowIso = new Date().toISOString();
+    const userTranscript = body.user_transcript !== undefined
+      ? String(body.user_transcript)
+      : (existing?.user_transcript || '');
+    const acc = body.accuracy !== undefined ? Number(body.accuracy) : Number(existing?.best_accuracy || 0);
+    const bestAccuracy = Math.max(Number(existing?.best_accuracy || 0), acc);
+    const attemptsCount = Number(existing?.attempts_count || 0) + (body.is_attempt ? 1 : 0);
+    const completed = body.completed !== undefined ? (body.completed ? 1 : 0) : Number(existing?.completed || 0);
+
+    await db.run(
+      `INSERT INTO user_video_dictation (user_id, video_id, user_transcript, best_accuracy, attempts_count, completed, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, video_id) DO UPDATE SET
+         user_transcript = excluded.user_transcript,
+         best_accuracy = MAX(user_video_dictation.best_accuracy, excluded.best_accuracy),
+         attempts_count = excluded.attempts_count,
+         completed = excluded.completed,
+         updated_at = excluded.updated_at`,
+      [userId, vidDbId, userTranscript, bestAccuracy, attemptsCount, completed, nowIso]
+    );
+
+    const updated = await db.get(
+      'SELECT * FROM user_video_dictation WHERE user_id = ? AND video_id = ?',
+      [userId, vidDbId]
+    );
+    return sendJson(res, 200, { ok: true, progress: updated });
+  }
+
   // ---------------- READINGS ----------------
   if (pathname === '/api/readings' && method === 'GET') {
     const rows = await db.all('SELECT * FROM readings WHERE user_id = ? ORDER BY id DESC LIMIT 30', [userId]);
@@ -1211,6 +1364,9 @@ async function handleApi(req, res, urlObj) {
     if (body.news_interval_days !== undefined) {
       await setSetting(db, 'news_interval_days', body.news_interval_days);
     }
+    if (body.video_interval_days !== undefined) {
+      await setSetting(db, 'video_interval_days', body.video_interval_days);
+    }
     return sendJson(res, 200, { ok: true, settings: await getUserSettings(db, userId) });
   }
 
@@ -1277,9 +1433,18 @@ async function start() {
       .catch(() => {});
   }, 5000).unref();
 
+  setTimeout(() => {
+    shouldAutoFetchVideo(db)
+      .then((due) => (due ? fetchNewYoutubeVideo(db) : null))
+      .catch(() => {});
+  }, 8000).unref();
+
   setInterval(() => {
     shouldAutoFetch(db)
       .then((due) => (due ? fetchOnlineChineseArticle(db) : null))
+      .catch(() => {});
+    shouldAutoFetchVideo(db)
+      .then((due) => (due ? fetchNewYoutubeVideo(db) : null))
       .catch(() => {});
   }, 60 * 60 * 1000).unref();
 

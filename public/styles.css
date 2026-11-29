@@ -856,3 +856,106 @@ table.data-table {
   gap: 6px;
   margin-top: 8px;
 }
+
+/* YouTube Video Dictation Studio */
+.video-layout {
+  display: grid;
+  grid-template-columns: 330px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.video-list-col {
+  max-height: 760px;
+  overflow-y: auto;
+}
+
+.video-card-item {
+  display: flex;
+  gap: 10px;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  margin-bottom: 8px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.video-card-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-soft);
+}
+
+.video-card-item.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.video-thumb {
+  width: 98px;
+  height: 62px;
+  object-fit: cover;
+  border-radius: 7px;
+  flex-shrink: 0;
+  background: #222;
+}
+
+.yt-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #111;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.yt-wrap iframe,
+.yt-wrap > div {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.yt-subtitle-cover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 36px;
+  height: 19%;
+  background: rgba(18, 22, 26, 0.94);
+  backdrop-filter: blur(8px);
+  color: #E5E7EB;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 3;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 1024px) {
+  .video-layout {
+    grid-template-columns: 1fr;
+  }
+  .video-list-col {
+    max-height: 320px;
+  }
+}

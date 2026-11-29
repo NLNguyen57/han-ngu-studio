@@ -39,7 +39,7 @@ async function renderUI(root) {
         <div class="pill-group">
           ${textbooks.map((tb) => `
             <button class="pill ${tb.id === activeTb.id ? 'active' : ''}" data-tb="${tb.id}">
-              📕 HSK ${tb.hsk_level} ${tb.available ? `<span style="opacity:0.8">(${tb.file_size_mb} MB)</span>` : ''}
+              📕 ${escapeHtml(tb.short_label || `HSK ${tb.hsk_level}`)} ${tb.available ? `<span style="opacity:0.8">(${tb.file_size_mb} MB)</span>` : ''}
             </button>
           `).join('')}
         </div>
@@ -66,12 +66,12 @@ async function renderUI(root) {
         ` : `
           <div class="loading-box" style="padding:40px 24px">
             <div style="font-size:38px;margin-bottom:8px">📕</div>
-            <h3 style="margin:0 0 8px">Giáo trình PDF HSK ${activeTb.hsk_level} chưa có sẵn trên máy chủ</h3>
+            <h3 style="margin:0 0 8px">Giáo trình PDF ${escapeHtml(activeTb.short_label || `HSK ${activeTb.hsk_level}`)} chưa có sẵn trên máy chủ</h3>
             <p class="text-sm text-muted" style="max-width:420px;margin:0 auto 16px">
               Khi chạy bản web online, bạn có thể chọn file PDF ngay trên máy tính/điện thoại của mình để xem trực tiếp bên cạnh danh sách bài học mà không cần upload lên mạng.
             </p>
             <label class="btn btn-primary" style="cursor:pointer">
-              📂 Chọn file PDF HSK ${activeTb.hsk_level} từ máy bạn
+              📂 Chọn file PDF ${escapeHtml(activeTb.short_label || `HSK ${activeTb.hsk_level}`)} từ máy bạn
               <input type="file" id="tb-local-pdf-center" accept="application/pdf" class="hidden" />
             </label>
           </div>

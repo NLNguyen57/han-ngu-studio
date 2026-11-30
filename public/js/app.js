@@ -6,7 +6,15 @@ import {
   setTimerCategory,
   refreshGoalProgress,
 } from './timer.js';
+import {
+  initUiPrefs,
+  toggleFocusMode,
+  openDisplayPrefsModal,
+  formatPinyinHtml,
+} from './uiPrefs.js';
 import { renderAuthView } from './authView.js';
+
+export { formatPinyinHtml, openDisplayPrefsModal };
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderVocab } from './views/vocab.js';
@@ -20,16 +28,16 @@ import { renderTextbooks } from './views/textbooks.js';
 import { renderAdmin } from './views/admin.js';
 
 const ROUTES = {
-  dashboard: { title: 'Tổng quan học tập', sub: 'Theo dõi tiến độ tiếng Trung toàn diện mỗi ngày', cat: 'general', render: renderDashboard },
-  srs: { title: 'Ôn tập Spaced Repetition (SM-2)', sub: 'Nhắc lại ngắt quãng đúng thời điểm trước khi quên', cat: 'srs', render: renderSrs },
-  vocab: { title: 'Kho từ vựng & Đẩy bài tự động', sub: 'Quản lý từ vựng, đẩy nhanh HSK 1–4B và đồng bộ thư mục tự động', cat: 'vocab', render: renderVocab },
-  grammar: { title: 'Ngữ pháp & Tự tạo bài tập', sub: 'Đẩy mẫu câu HSK 1–4B và tự động sinh bài tập đa dạng', cat: 'grammar', render: renderGrammar },
-  dictation: { title: 'Dictation — Nghe chép chính tả', sub: 'Luyện nghe viết từng câu đầy đủ từ HSK 1 đến HSK 4B', cat: 'dictation', render: renderDictation },
-  reading: { title: 'Tạo bài đọc cá nhân hóa', sub: 'Tổng hợp đoạn văn từ chính từ vựng và ngữ pháp bạn đã học', cat: 'reading', render: renderReading },
-  pronunciation: { title: 'Phòng thu âm & Luyện phát âm', sub: 'Thu âm giọng đọc, xem sóng âm và đối chiếu giọng chuẩn', cat: 'pronunciation', render: renderPronunciation },
-  news: { title: 'Báo tiếng Trung (Cập nhật mỗi 3 ngày)', sub: 'Đọc báo thực tế và click đẩy thẳng từ mới vào kho SRS', cat: 'news', render: renderNews },
-  textbooks: { title: 'Giáo trình chuẩn HSK 1–4B (PDF)', sub: 'Đọc trực tiếp giáo trình PDF kết hợp đẩy bài nhanh', cat: 'textbooks', render: renderTextbooks },
-  admin: { title: 'Bảng điều khiển Quản trị', sub: 'Kiểm soát lượng ra vào, duyệt thành viên, thiết bị và chống spam', cat: 'general', render: renderAdmin },
+  dashboard: { title: 'Tổng quan học tập', sub: 'Lộ trình rõ ràng & theo dõi tiến độ tiếng Trung mỗi ngày', cat: 'general', render: renderDashboard },
+  srs: { title: 'Ôn thẻ nhớ thông minh (SRS)', sub: 'Nhắc lại đúng lúc trước khi quên theo thuật toán SM-2', cat: 'srs', render: renderSrs },
+  vocab: { title: 'Từ vựng của tôi', sub: 'Tra cứu, nạp nhanh bài học HSK 1–4B và đồng bộ thư mục tự động', cat: 'vocab', render: renderVocab },
+  grammar: { title: 'Ngữ pháp & Bài tập', sub: 'Nắm chắc cấu trúc câu HSK 1–4B và tự sinh bài luyện tập 4 dạng', cat: 'grammar', render: renderGrammar },
+  dictation: { title: 'Nghe chép chính tả (Dictation)', sub: 'Luyện nghe viết từng câu từ HSK 1 đến HSK 4B và video thực tế', cat: 'dictation', render: renderDictation },
+  reading: { title: 'Bài đọc cá nhân hóa', sub: 'Tạo đoạn văn từ chính vốn từ vựng và ngữ pháp bạn đã học', cat: 'reading', render: renderReading },
+  pronunciation: { title: 'Luyện phát âm & Thu âm', sub: 'Thu âm giọng đọc, xem sóng âm và đối chiếu giọng chuẩn', cat: 'pronunciation', render: renderPronunciation },
+  news: { title: 'Báo tiếng Trung (3 ngày/bài)', sub: 'Đọc tin tức thực tế và bấm chọn từ mới để lưu vào thẻ nhớ', cat: 'news', render: renderNews },
+  textbooks: { title: 'Giáo trình PDF (HSK 1–4B)', sub: 'Đọc giáo trình chuẩn song song với danh sách từ vựng từng bài', cat: 'textbooks', render: renderTextbooks },
+  admin: { title: 'Quản trị Admin', sub: 'Kiểm soát truy cập, duyệt thành viên, thiết bị và chống spam', cat: 'general', render: renderAdmin },
 };
 
 export const BOOK_LEVELS = [
@@ -217,9 +225,25 @@ export async function refreshDueBadge() {
   if (!currentUser) return;
   try {
     const data = await api('/api/srs/queue?limit=100');
+    const due = Number(data.due_count || 0);
     const badge = document.getElementById('nav-srs-due');
-    if (badge) badge.textContent = String(data.due_count || 0);
+    if (badge) badge.textContent = String(due);
+    const mobileBadge = document.getElementById('mobile-srs-due');
+    if (mobileBadge) {
+      mobileBadge.textContent = due > 99 ? '99+' : String(due);
+      mobileBadge.classList.toggle('hidden', due <= 0);
+    }
   } catch (_) {}
+}
+
+export function closeMobileSidebar() {
+  document.getElementById('sidebar')?.classList.remove('open');
+  document.getElementById('sidebar-backdrop')?.classList.add('hidden');
+}
+
+export function openMobileSidebar() {
+  document.getElementById('sidebar')?.classList.add('open');
+  document.getElementById('sidebar-backdrop')?.classList.remove('hidden');
 }
 
 export async function refreshAdminPendingBadge() {
@@ -253,7 +277,10 @@ export async function navigate(route, params = {}) {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.route === currentRoute);
   });
-  document.getElementById('sidebar').classList.remove('open');
+  document.querySelectorAll('.mobile-nav-item[data-route]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.route === currentRoute);
+  });
+  closeMobileSidebar();
 
   document.getElementById('page-heading').textContent = def.title;
   document.getElementById('page-subheading').textContent = def.sub;
@@ -441,6 +468,8 @@ async function showAuthScreen({
   registrationMode = authMeta.registrationMode,
   refresh = false,
 } = {}) {
+  toggleFocusMode(false);
+  closeMobileSidebar();
   const adminBtn = document.getElementById('nav-admin-btn');
   if (adminBtn) adminBtn.classList.add('hidden');
 
@@ -488,12 +517,38 @@ function enterAuthenticatedApp(user) {
 }
 
 async function bootstrap() {
+  initUiPrefs({ onCloseSidebar: closeMobileSidebar });
+
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.route));
   });
 
+  document.querySelectorAll('.mobile-nav-item[data-route]').forEach((btn) => {
+    btn.addEventListener('click', () => navigate(btn.dataset.route));
+  });
+
+  document.getElementById('mobile-more-btn')?.addEventListener('click', () => {
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar?.classList.contains('open')) closeMobileSidebar();
+    else openMobileSidebar();
+  });
+
   document.getElementById('btn-mobile-menu').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.toggle('open');
+    const sidebar = document.getElementById('sidebar');
+    if (sidebar?.classList.contains('open')) closeMobileSidebar();
+    else openMobileSidebar();
+  });
+
+  document.getElementById('btn-close-sidebar')?.addEventListener('click', closeMobileSidebar);
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
+
+  document.getElementById('btn-focus-mode')?.addEventListener('click', () => {
+    const on = toggleFocusMode();
+    toast(on ? 'Đã bật Chế độ Tập trung (nhấn Esc hoặc Alt+F để thoát).' : 'Đã tắt Chế độ Tập trung.');
+  });
+
+  document.getElementById('btn-display-prefs')?.addEventListener('click', () => {
+    openDisplayPrefsModal(openModal, closeModal);
   });
 
   document.getElementById('modal-backdrop').addEventListener('click', (e) => {

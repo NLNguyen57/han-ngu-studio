@@ -1,4 +1,4 @@
-import { api, BOOK_LEVELS, escapeHtml, toast, tts } from '../app.js';
+import { api, BOOK_LEVELS, escapeHtml, formatPinyinHtml, toast, tts } from '../app.js';
 
 let readingsList = [];
 let activeReading = null;
@@ -89,8 +89,8 @@ function renderUI(root) {
       </form>
     </div>
 
-    <div class="grid" style="grid-template-columns:280px 1fr;gap:16px;align-items:start">
-      <div class="card" style="max-height:680px;overflow-y:auto">
+    <div class="split-sidebar-grid">
+      <div class="card split-sidebar-col">
         <div class="card-title">📚 Bài đọc đã tạo (${readingsList.length})</div>
         ${readingsList.length === 0 ? '<p class="text-sm text-muted">Chưa có bài đọc nào. Hãy nhấn "Tạo bài đọc".</p>' : readingsList.map((r) => `
           <div class="rd-hist-item" data-id="${r.id}" style="padding:10px;border-radius:10px;cursor:pointer;margin-bottom:8px;border:1px solid ${activeReading?.id === r.id ? 'var(--primary)' : 'var(--border)'};background:${activeReading?.id === r.id ? 'var(--primary-soft)' : 'var(--surface)'}">
@@ -123,8 +123,8 @@ function renderUI(root) {
             ${selectedTokenInfo ? `
               <div style="background:var(--jade-soft);border:1px solid var(--jade);padding:10px 14px;border-radius:10px;margin-bottom:14px" class="flex-between">
                 <div>
-                  <span class="zh" style="font-size:20px;font-weight:700">${escapeHtml(selectedTokenInfo.hanzi)}</span>
-                  <span style="color:var(--primary);font-weight:600;margin-left:8px">${escapeHtml(selectedTokenInfo.pinyin)}</span>
+                  <span class="zh" style="font-size:calc(20px * var(--zh-scale));font-weight:700">${escapeHtml(selectedTokenInfo.hanzi)}</span>
+                  <span style="font-weight:600;margin-left:8px">${formatPinyinHtml(selectedTokenInfo.pinyin)}</span>
                   <span style="margin-left:8px">— ${escapeHtml(selectedTokenInfo.meaning_vi)}</span>
                 </div>
                 <button class="btn btn-outline btn-sm" id="rd-speak-token">🔊 Nghe từ</button>
@@ -136,12 +136,12 @@ function renderUI(root) {
             ${showPinyin && activeReading.pinyin_text ? `
               <div style="background:var(--surface-soft);padding:14px;border-radius:10px;margin-top:12px">
                 <div class="label">Phiên âm Pinyin</div>
-                <div class="text-sm" style="white-space:pre-line">${escapeHtml(activeReading.pinyin_text)}</div>
+                <div class="text-sm" style="white-space:pre-line;line-height:1.8">${formatPinyinHtml(activeReading.pinyin_text)}</div>
               </div>
             ` : ''}
 
             ${showTranslation && activeReading.translation_vi ? `
-              <div style="background:#FFFBEB;padding:14px;border-radius:10px;margin-top:12px;border:1px solid #FDE68A">
+              <div class="translation-box">
                 <div class="label">Bản dịch tiếng Việt</div>
                 <div class="text-sm" style="white-space:pre-line">${escapeHtml(activeReading.translation_vi)}</div>
               </div>

@@ -18,6 +18,7 @@ export async function renderDashboard(root) {
 
   const goalSec = Math.max(300, (st.daily_goal_minutes || 30) * 60);
   const pctGoal = Math.min(100, Math.round((st.today_seconds / goalSec) * 100));
+  const remainMin = Math.max(1, Math.ceil((goalSec - (st.today_seconds || 0)) / 60));
   const circumference = 2 * Math.PI * 36;
   const dashOffset = circumference - (pctGoal / 100) * circumference;
 
@@ -29,35 +30,136 @@ export async function renderDashboard(root) {
     ? 'Sẵn sàng cập nhật bài mới ngay'
     : `Còn khoảng ${hoursLeft >= 24 ? `${Math.floor(hoursLeft / 24)} ngày ${Math.round(hoursLeft % 24)} giờ` : `${hoursLeft} giờ`} nữa tự cập nhật`;
 
+  const isBrandNew = Number(vs.total || 0) === 0;
+  const srsDoneToday = !isBrandNew && Number(vs.due_now || 0) === 0;
+  const goalDoneToday = pctGoal >= 100;
+  const skillDoneToday = (Number(ds.total_attempts || 0) + Number(data.readings_count || 0) + Number(data.recordings_count || 0)) > 0;
+
   root.innerHTML = `
-    <div class="card mb-3" style="background:linear-gradient(120deg, #FFFFFF 0%, #FDF6EC 100%)">
+    <div class="card mb-3" style="background:var(--hero-gradient)">
       <div class="flex-between">
         <div class="flex gap-3" style="align-items:center">
-          <svg width="88" height="88" viewBox="0 0 88 88" aria-label="Mục tiêu hôm nay">
-            <circle cx="44" cy="44" r="36" fill="none" stroke="#E8E1D5" stroke-width="8"></circle>
-            <circle cx="44" cy="44" r="36" fill="none" stroke="#2E7D5B" stroke-width="8"
+          <svg width="88" height="88" viewBox="0 0 88 88" aria-label="Mục tiêu hôm nay" style="flex-shrink:0">
+            <circle cx="44" cy="44" r="36" fill="none" stroke="var(--border)" stroke-width="8"></circle>
+            <circle cx="44" cy="44" r="36" fill="none" stroke="var(--jade)" stroke-width="8"
               stroke-linecap="round"
               stroke-dasharray="${circumference.toFixed(1)}"
               stroke-dashoffset="${dashOffset.toFixed(1)}"
               transform="rotate(-90 44 44)"></circle>
-            <text x="44" y="48" text-anchor="middle" font-size="16" font-weight="800" fill="#1E2226">${pctGoal}%</text>
+            <text x="44" y="49" text-anchor="middle" font-size="16" font-weight="800" fill="var(--text)">${pctGoal}%</text>
           </svg>
           <div>
-            <div class="flex gap-2">
+            <div class="flex gap-2" style="flex-wrap:wrap">
               <span class="badge badge-mastered">🔥 Chuỗi học: ${st.streak_days} ngày</span>
               <span class="badge badge-hsk">Mục tiêu: ${st.daily_goal_minutes} phút/ngày</span>
             </div>
-            <h2 style="margin:6px 0 2px;font-size:20px">Chào mừng bạn trở lại Hán Ngữ Studio!</h2>
+            <h2 style="margin:6px 0 4px;font-size:calc(20px * var(--font-scale))">
+              ${isBrandNew ? 'Chào mừng bạn đến với Hán Ngữ Studio!' : 'Chào mừng bạn trở lại Hán Ngữ Studio!'}
+            </h2>
             <div class="text-sm text-muted">
-              Hôm nay bạn đã học <strong>${formatDuration(st.today_seconds)}</strong> · Hiện có <strong>${vs.due_now}</strong> thẻ từ vựng cần ôn tập.
+              ${isBrandNew
+                ? 'Hãy bắt đầu với 3 bước đơn giản bên dưới để nạp bài học HSK 1 đầu tiên.'
+                : `Hôm nay bạn đã học <strong>${formatDuration(st.today_seconds)}</strong> · Hiện có <strong>${vs.due_now}</strong> thẻ từ vựng cần ôn tập.`}
             </div>
           </div>
         </div>
-        <div class="flex gap-2">
+        <div class="flex gap-2" style="flex-wrap:wrap">
           <button class="btn btn-outline" id="dash-go-vocab">＋ Đẩy từ mới</button>
           <button class="btn btn-primary btn-lg" id="dash-go-srs">🎴 Ôn tập SRS ngay (${vs.due_now})</button>
         </div>
       </div>
+    </div>
+
+    <div class="today-plan-card mb-3">
+      <div class="card-title">
+        <span>${isBrandNew ? '🧭 Hôm nay làm gì? — Bắt đầu học trong 3 bước đơn giản' : '🧭 Hôm nay làm gì? — Kế hoạch học tập hôm nay'}</span>
+        <span class="badge badge-hsk">${isBrandNew ? 'Hướng dẫn cho người mới' : `${[srsDoneToday, goalDoneToday, skillDoneToday].filter(Boolean).length}/3 gợi ý`}</span>
+      </div>
+      ${isBrandNew ? `
+        <div class="plan-steps-grid">
+          <div class="plan-step">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">1</span>
+                <strong>Nạp Bài 1 HSK 1</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">Đẩy nhanh từ vựng &amp; ngữ pháp chuẩn từ giáo trình chỉ với 1 click.</p>
+            </div>
+            <button class="btn btn-primary btn-sm w-full" id="plan-step-curriculum">🚀 Mở giáo trình HSK 1 →</button>
+          </div>
+          <div class="plan-step">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">2</span>
+                <strong>Ôn 10 thẻ từ vựng</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">Lật thẻ, nghe phát âm chuẩn và chấm mức độ nhớ theo SM-2.</p>
+            </div>
+            <button class="btn btn-outline btn-sm w-full" id="plan-step-srs">🎴 Vào ôn thẻ nhớ →</button>
+          </div>
+          <div class="plan-step">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">3</span>
+                <strong>Nghe chép 1 câu ngắn</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">Làm quen phản xạ nghe và gõ lại chữ Hán theo tốc độ chậm.</p>
+            </div>
+            <button class="btn btn-outline btn-sm w-full" id="plan-step-dictation">🎧 Luyện nghe chép →</button>
+          </div>
+        </div>
+      ` : `
+        <div class="plan-steps-grid">
+          <div class="plan-step ${srsDoneToday ? 'is-done' : ''}">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">${srsDoneToday ? '✓' : '1'}</span>
+                <strong>Ôn thẻ nhớ đến hạn</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">
+                ${srsDoneToday
+                  ? 'Tuyệt vời! Bạn đã hoàn thành toàn bộ thẻ đến hạn.'
+                  : `Còn <strong>${vs.due_now}</strong> thẻ đang chờ bạn ôn lại trước khi quên.`}
+              </p>
+            </div>
+            <button class="btn ${srsDoneToday ? 'btn-outline' : 'btn-primary'} btn-sm w-full" id="plan-step-srs">
+              ${srsDoneToday ? '✓ Đã xong — Ôn thêm hoặc xem từ' : `🎴 Ôn ngay (${vs.due_now} thẻ)`}
+            </button>
+          </div>
+
+          <div class="plan-step ${goalDoneToday ? 'is-done' : ''}">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">${goalDoneToday ? '✓' : '2'}</span>
+                <strong>Mục tiêu ${st.daily_goal_minutes} phút/ngày</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">
+                ${goalDoneToday
+                  ? `Đã đạt ${pctGoal}% mục tiêu hôm nay (${formatDuration(st.today_seconds)}).`
+                  : `Đã đạt ${pctGoal}%. Còn khoảng <strong>${remainMin} phút</strong> nữa là hoàn thành.`}
+              </p>
+            </div>
+            <button class="btn ${goalDoneToday ? 'btn-jade' : 'btn-outline'} btn-sm w-full" id="plan-step-vocab">
+              ${goalDoneToday ? '🎉 Đã đạt mục tiêu hôm nay' : '📚 Đẩy thêm bài học mới →'}
+            </button>
+          </div>
+
+          <div class="plan-step">
+            <div>
+              <div class="plan-step-head">
+                <span class="plan-step-num">3</span>
+                <strong>Luyện thêm 1 kỹ năng</strong>
+              </div>
+              <p class="text-xs text-muted" style="margin:8px 0 0">Kết hợp nghe chép, tạo bài đọc cá nhân hoặc đọc báo tiếng Trung.</p>
+            </div>
+            <div class="flex gap-2" style="flex-wrap:wrap">
+              <button class="btn btn-outline btn-sm" id="plan-skill-dictation">🎧 Nghe chép</button>
+              <button class="btn btn-outline btn-sm" id="plan-skill-reading">📖 Tạo bài đọc</button>
+              <button class="btn btn-outline btn-sm" id="plan-skill-news">📰 Đọc báo</button>
+            </div>
+          </div>
+        </div>
+      `}
     </div>
 
     <div class="grid grid-4 mb-3">
@@ -96,9 +198,9 @@ export async function renderDashboard(root) {
             const y = 122 - barH;
             return `
               <g>
-                <text x="${x + 18}" y="${y - 6}" text-anchor="middle" font-size="11" fill="#5F6770">${d.minutes}p</text>
-                <rect x="${x}" y="${y}" width="36" height="${barH}" rx="6" fill="${i === 6 ? '#C83E37' : '#E2A99E'}"></rect>
-                <text x="${x + 18}" y="142" text-anchor="middle" font-size="11" fill="#5F6770">${escapeHtml(d.label)}</text>
+                <text x="${x + 18}" y="${y - 6}" text-anchor="middle" font-size="11" fill="var(--text-muted)">${d.minutes}p</text>
+                <rect x="${x}" y="${y}" width="36" height="${barH}" rx="6" fill="var(--primary)" fill-opacity="${i === 6 ? '1' : '0.42'}"></rect>
+                <text x="${x + 18}" y="142" text-anchor="middle" font-size="11" fill="var(--text-muted)">${escapeHtml(d.label)}</text>
               </g>
             `;
           }).join('')}
@@ -157,7 +259,7 @@ export async function renderDashboard(root) {
       ${news.latest ? `
         <div class="flex-between">
           <div style="max-width:780px">
-            <div class="zh" style="font-size:20px;font-weight:700">${escapeHtml(news.latest.title)}</div>
+            <div class="zh" style="font-size:calc(20px * var(--zh-scale));font-weight:700">${escapeHtml(news.latest.title)}</div>
             <div class="text-xs text-muted mt-2">${escapeHtml(news.latest.source_name)} · Ước tính HSK ${news.latest.hsk_level_est}</div>
             <p class="text-sm text-muted" style="margin:8px 0 0">${escapeHtml(news.latest.summary_vi)}</p>
           </div>
@@ -172,4 +274,12 @@ export async function renderDashboard(root) {
   root.querySelector('#dash-go-textbooks').onclick = () => navigate('textbooks');
   const newsBtn = root.querySelector('#dash-go-news');
   if (newsBtn) newsBtn.onclick = () => navigate('news');
+
+  root.querySelector('#plan-step-curriculum')?.addEventListener('click', () => navigate('vocab', { tab: 'curriculum' }));
+  root.querySelector('#plan-step-srs')?.addEventListener('click', () => navigate('srs'));
+  root.querySelector('#plan-step-dictation')?.addEventListener('click', () => navigate('dictation'));
+  root.querySelector('#plan-step-vocab')?.addEventListener('click', () => navigate('vocab', { tab: 'curriculum' }));
+  root.querySelector('#plan-skill-dictation')?.addEventListener('click', () => navigate('dictation'));
+  root.querySelector('#plan-skill-reading')?.addEventListener('click', () => navigate('reading'));
+  root.querySelector('#plan-skill-news')?.addEventListener('click', () => navigate('news'));
 }

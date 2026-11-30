@@ -1,4 +1,4 @@
-import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts, openModal, closeModal, refreshDueBadge } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, formatPinyinHtml, toast, tts, openModal, closeModal, refreshDueBadge } from '../app.js';
 
 let activeSubTab = 'mine';
 let filterHsk = 0;
@@ -13,7 +13,10 @@ const STATUS_LABEL = {
   mastered: ['Thành thạo', 'badge-mastered'],
 };
 
-export async function renderVocab(root) {
+export async function renderVocab(root, params = {}) {
+  if (params?.tab && ['mine', 'curriculum', 'auto'].includes(params.tab)) {
+    activeSubTab = params.tab;
+  }
   root.innerHTML = `
     <div class="tabs">
       <button class="tab-btn ${activeSubTab === 'mine' ? 'active' : ''}" data-tab="mine">📚 Kho từ của tôi</button>
@@ -86,8 +89,8 @@ async function renderMyVocabTab(container) {
               const [stText, stCls] = STATUS_LABEL[w.status] || ['Mới', 'badge-new'];
               return `
                 <tr>
-                  <td><span class="zh" style="font-size:20px;font-weight:700">${escapeHtml(w.hanzi)}</span></td>
-                  <td style="color:var(--primary);font-weight:500">${escapeHtml(w.pinyin)}</td>
+                  <td><span class="zh" style="font-size:calc(20px * var(--zh-scale));font-weight:700">${escapeHtml(w.hanzi)}</span></td>
+                  <td style="font-weight:600">${formatPinyinHtml(w.pinyin)}</td>
                   <td>
                     <div>${escapeHtml(w.meaning_vi)}</div>
                     ${w.example_zh ? `<div class="text-xs text-muted zh">${escapeHtml(w.example_zh)}</div>` : ''}

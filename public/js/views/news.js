@@ -1,4 +1,4 @@
-import { api, escapeHtml, toast, tts, refreshDueBadge } from '../app.js';
+import { api, escapeHtml, formatPinyinHtml, toast, tts, refreshDueBadge } from '../app.js';
 
 let articles = [];
 let newsStatus = null;
@@ -58,8 +58,8 @@ function renderUI(root) {
       </div>
     </div>
 
-    <div class="grid" style="grid-template-columns:300px 1fr;gap:16px;align-items:start">
-      <div class="card" style="max-height:700px;overflow-y:auto">
+    <div class="split-sidebar-grid">
+      <div class="card split-sidebar-col">
         <div class="card-title">📰 Danh sách bài báo (${articles.length})</div>
         ${articles.map((a) => `
           <div class="nw-item" data-id="${a.id}" style="padding:11px;border-radius:10px;cursor:pointer;margin-bottom:8px;border:1px solid ${selectedArticle?.id === a.id ? 'var(--primary)' : 'var(--border)'};background:${selectedArticle?.id === a.id ? 'var(--primary-soft)' : 'var(--surface)'}">
@@ -86,7 +86,7 @@ function renderUI(root) {
               </div>
             </div>
 
-            <h2 class="zh" style="margin:8px 0 12px;font-size:24px">${escapeHtml(selectedArticle.title)}</h2>
+            <h2 class="zh" style="margin:8px 0 12px;font-size:calc(24px * var(--zh-scale))">${escapeHtml(selectedArticle.title)}</h2>
 
             ${showSummary && selectedArticle.summary_vi ? `
               <div style="background:var(--surface-soft);padding:12px 14px;border-radius:10px;margin-bottom:14px" class="text-sm">
@@ -94,7 +94,7 @@ function renderUI(root) {
               </div>
             ` : ''}
 
-            <div class="grid" style="grid-template-columns:1fr 290px;gap:16px;align-items:start">
+            <div class="news-article-grid">
               <div>
                 <div class="text-xs text-muted mb-2">
                   Ghi chú màu: <span class="zh-token-learned">Gạch xanh lá</span> = đã có trong kho SRS · <span class="zh-token-new-hsk">Gạch đứt cam</span> = từ HSK mới · Click từ hoặc bôi đen để đẩy vào SRS.
@@ -117,7 +117,10 @@ function renderUI(root) {
                 ${pickedWord ? `
                   <div class="card" style="padding:12px;margin-bottom:10px">
                     <div class="flex-between">
-                      <span class="zh" style="font-size:24px;font-weight:700">${escapeHtml(pickedWord.hanzi)}</span>
+                      <div>
+                        <span class="zh" style="font-size:calc(24px * var(--zh-scale));font-weight:700">${escapeHtml(pickedWord.hanzi)}</span>
+                        ${pickedWord.pinyin ? `<div class="text-sm" style="font-weight:600">${formatPinyinHtml(pickedWord.pinyin)}</div>` : ''}
+                      </div>
                       <button class="btn-mini" id="nw-speak-picked">🔊</button>
                     </div>
                     <input class="input mt-2" id="nw-mine-py" placeholder="Pinyin (tự điền hoặc nhập thêm)" value="${escapeHtml(pickedWord.pinyin)}" />

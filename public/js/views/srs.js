@@ -1,4 +1,4 @@
-import { api, BOOK_LEVELS, bookLabel, escapeHtml, toast, tts, navigate, refreshDueBadge } from '../app.js';
+import { api, BOOK_LEVELS, bookLabel, escapeHtml, formatPinyinHtml, toast, tts, navigate, refreshDueBadge } from '../app.js';
 
 let queue = [];
 let idx = 0;
@@ -159,7 +159,7 @@ function renderCard(root) {
           </div>
 
           <div class="flashcard-hanzi">${escapeHtml(card.hanzi)}</div>
-          <div class="flashcard-pinyin ${showPinyin ? '' : 'hidden'}">${escapeHtml(card.pinyin)}</div>
+          <div class="flashcard-pinyin ${showPinyin ? '' : 'hidden'}">${formatPinyinHtml(card.pinyin)}</div>
           ${lastBlobUrl ? `
             <div style="text-align:center;margin-top:10px">
               <audio controls src="${lastBlobUrl}" style="height:34px;max-width:280px"></audio>
@@ -172,9 +172,9 @@ function renderCard(root) {
             <div class="flashcard-meaning">${escapeHtml(card.meaning_vi)}</div>
             ${card.example_zh ? `
               <div style="background:var(--surface-soft);padding:12px 14px;border-radius:12px;text-align:center">
-                <div class="zh" style="font-size:18px;font-weight:600">${escapeHtml(card.example_zh)}</div>
-                ${card.example_pinyin ? `<div class="text-xs text-muted mt-2">${escapeHtml(card.example_pinyin)}</div>` : ''}
-                ${card.example_vi ? `<div class="text-sm mt-2">${escapeHtml(card.example_vi)}</div>` : ''}
+                <div class="zh" style="font-size:calc(18px * var(--zh-scale));font-weight:600">${escapeHtml(card.example_zh)}</div>
+                ${card.example_pinyin ? `<div class="text-sm mt-2" style="font-weight:500">${formatPinyinHtml(card.example_pinyin)}</div>` : ''}
+                ${card.example_vi ? `<div class="text-sm text-muted mt-2">${escapeHtml(card.example_vi)}</div>` : ''}
                 <button class="btn btn-ghost btn-sm mt-2" id="srs-speak-ex">🔊 Nghe câu ví dụ</button>
               </div>
             ` : ''}
@@ -200,6 +200,14 @@ function renderCard(root) {
             <div class="text-xs text-muted mt-2">Phím tắt: Space để lật · 1–4 để chấm điểm · R để nghe phát âm</div>
           </div>
         `}
+      </div>
+
+      <div class="tone-legend srs-tone-legend">
+        <span class="tone-1">● Thanh 1</span>
+        <span class="tone-2">● Thanh 2</span>
+        <span class="tone-3">● Thanh 3</span>
+        <span class="tone-4">● Thanh 4</span>
+        <span class="tone-5">● Thanh nhẹ</span>
       </div>
     </div>
   `;
